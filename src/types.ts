@@ -32,3 +32,14 @@ export interface GameDefinition<S> {
   turnTimeoutMs?(state: S, options: OptionValues): number | null;
   onTimeout?(state: S, ctx: MoveContext): MoveOutcome<S>;
 }
+
+export interface Clock {
+  now(): number;
+  setTimer(ms: number, cb: () => void): () => void;
+}
+
+export interface KeyValueStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  remove(key: string): Promise<void>;
+}
