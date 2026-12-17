@@ -97,3 +97,12 @@ test('JSON round trip after a successful move keeps state and rngState', () => {
   assert.deepEqual(copy, m);
   assert.equal(copy.rngState, m.rngState);
 });
+
+test('view receives the match result (built-in resign)', () => {
+  const game = { ...ticTacToe, view: (_s: TttState, _v: string, _p: unknown, result?: unknown) => ({ over: result !== null && result !== undefined }) };
+  const m = createMatch(game, { seed: 1, players, options: { timer: null } });
+  assert.equal((viewFor(game, m, 'p0').view as { over: boolean }).over, false);
+  const r = applyMove(game, m, 'p1', { name: 'resign', turnSeq: m.turnSeq }, 0);
+  assert.ok('match' in r);
+  assert.equal((viewFor(game, r.match, 'p0').view as { over: boolean }).over, true);
+});

@@ -4,6 +4,8 @@
 
 First version.
 
+- game.view receives the match result as an optional 4th argument, so games can reveal hidden information when a match ends, including by resign.
+
 - Pure `GameDefinition` modules, with options, per-player views, events and an optional turn timer.
 - `HostSession` and `GuestSession` over in-memory, PeerJS (direct) and WebSocket relay transports.
 - Connection modes `auto`, `peered` and `hosted`; the service's mode wins unless it is `auto`.

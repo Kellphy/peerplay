@@ -106,7 +106,7 @@ export function viewFor<S>(
   viewer: PlayerId,
 ): { view: unknown; currentPlayers: PlayerId[]; result: MatchResult | null; turnSeq: number } {
   return {
-    view: game.view(match.state, viewer, match.players),
+    view: game.view(match.state, viewer, match.players, match.result),
     currentPlayers: match.result ? [] : game.currentPlayers(match.state),
     result: match.result,
     turnSeq: match.turnSeq,
