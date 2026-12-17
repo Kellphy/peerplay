@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMatch, applyMove, applyTimeout, viewFor, rematch } from '../src/index.ts';
-import type { MatchState } from '../src/index.ts';
+import type { MatchState, MatchResult } from '../src/index.ts';
 import { ticTacToe, type TttState } from '../examples/tic-tac-toe.ts';
 
 const players = [{ id: 'p0', name: 'A' }, { id: 'p1', name: 'B' }];
@@ -96,4 +96,13 @@ test('JSON round trip after a successful move keeps state and rngState', () => {
   const copy = JSON.parse(JSON.stringify(m)) as MatchState<TttState>;
   assert.deepEqual(copy, m);
   assert.equal(copy.rngState, m.rngState);
+});
+
+test('view receives the match result (built-in resign)', () => {
+  const game = { ...ticTacToe, view: (_s: TttState, _v: string, _p: unknown, result?: MatchResult | null | undefined) => ({ over: result !== null && result !== undefined }) };
+  const m = createMatch(game, { seed: 1, players, options: { timer: null } });
+  assert.equal((viewFor(game, m, 'p0').view as { over: boolean }).over, false);
+  const r = applyMove(game, m, 'p1', { name: 'resign', turnSeq: m.turnSeq }, 0);
+  assert.ok('match' in r);
+  assert.equal((viewFor(game, r.match, 'p0').view as { over: boolean }).over, true);
 });

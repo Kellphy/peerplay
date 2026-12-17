@@ -21,4 +21,5 @@ First version.
 - Subpaths `peerplay/net` (browser only) and `peerplay/testing`.
 - A small service (Express, PeerServer, relay) with a Docker setup.
 - Documentation, CI and release workflow.
+- `game.view` receives the match result as an optional 4th argument, so games can reveal hidden information when a match ends, including by resign.
 

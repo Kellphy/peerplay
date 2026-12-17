@@ -62,7 +62,9 @@ currentPlayers: (state) => [state.turn],
 result(state) { /* { winners, reason } or null */ },
 ```
 
-`view(state, viewer, players)` returns what that player may see; hide secrets here, because the host sends each player only their own view. `currentPlayers` lists who may move now. `result` returns `{ winners, reason }` (an empty `winners` is a draw) or `null` while the game goes on.
+`view(state, viewer, players, result?)` returns what that player may see; hide secrets here, because the host sends each player only their own view. The optional 4th argument `result` is the match result: it is `null` while the game goes on and non-null once the match is over, including after the engine's built-in resign. Use it to reveal hidden information at the end.
+
+`currentPlayers` lists who may move now. `result` returns `{ winners, reason }` (an empty `winners` is a draw) or `null` while the game goes on.
 
 ## 6. Turn timer
 

@@ -26,7 +26,7 @@ export interface GameDefinition<S> {
   options: OptionSchema;
   setup(input: { options: OptionValues; players: PlayerInfo[]; rng: Rng }): S;
   moves: Record<string, (state: S, args: unknown, ctx: MoveContext) => MoveOutcome<S>>;
-  view(state: S, viewer: PlayerId, players: PlayerInfo[]): unknown;
+  view(state: S, viewer: PlayerId, players: PlayerInfo[], result?: MatchResult | null): unknown;
   currentPlayers(state: S): PlayerId[];
   result(state: S, players: PlayerInfo[]): MatchResult | null;
   turnTimeoutMs?(state: S, options: OptionValues): number | null;
