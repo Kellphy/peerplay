@@ -43,7 +43,8 @@ export type HostMessage =
   | { t: 'update'; snapshot: PlayerSnapshot; events: GameEvent[] }
   | { t: 'rejected'; code: string }
   | { t: 'presence'; from: PlayerId; data: unknown }
-  | { t: 'pong' };
+  | { t: 'pong' }
+  | { t: 'bye' };
 
 const REFUSAL_REASONS = ['version_mismatch', 'room_full', 'match_started', 'bad_hello'];
 
@@ -136,6 +137,8 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
       return isStr(m.from) && Object.hasOwn(m, 'data') ? { t: 'presence', from: m.from, data: m.data } : null;
     case 'pong':
       return { t: 'pong' };
+    case 'bye':
+      return { t: 'bye' };
     default:
       return null;
   }

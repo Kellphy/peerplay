@@ -188,6 +188,11 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
         return;
       case 'pong':
         return;
+      case 'bye':
+        detach();
+        ch.close();
+        onDropped();
+        return;
     }
   }
 

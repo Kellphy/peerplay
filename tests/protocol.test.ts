@@ -16,10 +16,6 @@ test('valid guest messages parse', () => {
   assert.deepEqual(parseGuestMessage('{"t":"bye"}'), { t: 'bye' });
 });
 
-test('bye is a guest-only message', () => {
-  assert.equal(parseHostMessage({ t: 'bye' }), null);
-});
-
 test('invalid guest messages return null', () => {
   assert.equal(parseGuestMessage({ t: 'move', name: 5, turnSeq: 0 }), null);
   assert.equal(parseGuestMessage({ t: 'move', name: 'a', turnSeq: -1 }), null);
@@ -99,4 +95,8 @@ test('host messages: seats and events elements are validated', () => {
   for (const events of [[1], [null], [{}], [{ type: 3 }], [[]]]) {
     assert.equal(parseHostMessage({ t: 'update', snapshot, events }), null, JSON.stringify(events));
   }
+});
+
+test('parseHostMessage accepts bye', () => {
+  assert.deepEqual(parseHostMessage({ t: 'bye' }), { t: 'bye' });
 });

@@ -181,3 +181,44 @@ test('a raw channel can resume its seat with the token after bye', async () => {
   assert.equal(host.lobby().seats[1]!.connected, true);
   assert.equal(host.lobby().seats.length, 2);
 });
+
+test('host close sends bye to seated guests before closing their channels', async () => {
+  const { net, host } = setup();
+  const ch = await hello(net);
+  const got: unknown[] = [];
+  ch.onMessage((m) => got.push(typeof m === 'string' ? JSON.parse(m) : m));
+  await host.close();
+  await flush();
+  assert.deepEqual(got.at(-1), { t: 'bye' });
+});
+
+test('guest treats host bye like a channel close and retries', async () => {
+  const net = createMemoryNetwork();
+  const clock = createFakeClock();
+  const host = createHostSession({
+    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1, options: { timer: 60 },
+  });
+  let attempts = 0;
+  // Hides channel close events, so only the bye message can tell the guest the host left.
+  const connector: GuestConnector = {
+    async connect(code) {
+      attempts++;
+      const ch = await net.guest().connect(code);
+      return { peerId: ch.peerId, kind: ch.kind, send: (m) => ch.send(m), onMessage: (cb) => ch.onMessage(cb), onClose: () => () => {}, close: () => {} };
+    },
+  };
+  const guest = createGuestSession({
+    connector, roomCode: 'ABC234', name: 'Ana', game: { id: 'tic-tac-toe', version: 1 },
+    store: createMemoryStore(), clock, retryDelaysMs: [1000],
+  });
+  assert.equal((await guest.connect()).ok, true);
+  await host.close();
+  await flush();
+  assert.equal(guest.connection(), 'disconnected');
+  assert.equal(attempts, 1);
+  clock.advance(1000);
+  await flush();
+  assert.equal(attempts, 2);
+  guest.close();
+});

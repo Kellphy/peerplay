@@ -500,6 +500,10 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         s.watchCancel?.();
         s.watchCancel = undefined;
       }
+      // Tells guests the host left, so they need not wait for the heartbeat timeout.
+      for (const ch of bySeatChannel.keys()) {
+        try { ch.send({ t: 'bye' }); } catch { /* best-effort */ }
+      }
       for (const ch of [...pending.keys(), ...bySeatChannel.keys()]) ch.close();
       cfg.transport.close();
       return writeChain;
