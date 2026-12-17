@@ -61,3 +61,36 @@ test('host messages', () => {
   assert.equal(parseHostMessage({ t: 'update', snapshot, events: {} }), null);
   assert.equal(parseHostMessage({ t: 'nope' }), null);
 });
+
+test('size limit is exact in bytes', () => {
+  const at = (pad: number) => JSON.stringify({ t: 'presence', data: 'x'.repeat(pad) });
+  const overhead = at(0).length;
+  const fit = at(MAX_MESSAGE_BYTES - overhead);
+  assert.equal(new TextEncoder().encode(fit).length, MAX_MESSAGE_BYTES);
+  assert.equal(parseGuestMessage(fit)?.t, 'presence');
+  const over = at(MAX_MESSAGE_BYTES - overhead + 1);
+  assert.equal(new TextEncoder().encode(over).length, MAX_MESSAGE_BYTES + 1);
+  assert.equal(parseGuestMessage(over), null);
+});
+
+test('multibyte payload is measured in bytes, not characters', () => {
+  const text = JSON.stringify({ t: 'presence', data: 'é'.repeat(33000) });
+  assert.ok(text.length < MAX_MESSAGE_BYTES);
+  assert.ok(new TextEncoder().encode(text).length > MAX_MESSAGE_BYTES);
+  assert.equal(parseGuestMessage(text), null);
+});
+
+test('host messages: seats and events elements are validated', () => {
+  const seat = { id: 'p0', name: 'A', connected: true };
+  const snapshot = { you: 'p0', seats: [seat], view: {}, currentPlayers: [], result: null, turnSeq: 0, timer: { remainingMs: null, paused: false } };
+  const badSeats = [[1], [null], [{ id: 'p0', name: 'A' }], [{ id: 1, name: 'A', connected: true }], [{ id: 'p0', name: 2, connected: true }], 'x'];
+  for (const seats of badSeats) {
+    assert.equal(parseHostMessage({ t: 'lobby', lobby: { ...lobby, seats } }), null, JSON.stringify(seats));
+    assert.equal(parseHostMessage({ t: 'update', snapshot: { ...snapshot, seats }, events: [] }), null);
+  }
+  assert.equal(parseHostMessage({ t: 'lobby', lobby: { ...lobby, seats: [seat] } })?.t, 'lobby');
+  assert.equal(parseHostMessage({ t: 'update', snapshot, events: [{ type: 'e' }] })?.t, 'update');
+  for (const events of [[1], [null], [{}], [{ type: 3 }], [[]]]) {
+    assert.equal(parseHostMessage({ t: 'update', snapshot, events }), null, JSON.stringify(events));
+  }
+});

@@ -16,3 +16,9 @@ test('int stays in range and shuffle keeps elements', () => {
   for (let i = 0; i < 1000; i++) { const v = r.int(6); assert.ok(v >= 0 && v < 6 && Number.isInteger(v)); }
   assert.deepEqual(r.shuffle([1, 2, 3, 4]).sort(), [1, 2, 3, 4]);
 });
+
+test('int rejects non-positive and non-integer bounds', () => {
+  const r = createRng(1);
+  for (const bad of [0, -1, 1.5, NaN, Infinity]) assert.throws(() => r.int(bad), RangeError);
+  assert.equal(r.int(1), 0);
+});

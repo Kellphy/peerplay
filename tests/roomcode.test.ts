@@ -17,3 +17,14 @@ test('invite links round-trip', () => {
   assert.equal(parseInviteLink('https://play.kellphy.com/j/abcd23'), 'ABCD23');
   assert.equal(parseInviteLink('https://example.com/x'), null);
 });
+
+test('parseInviteLink only matches a path that is /j/<code>', () => {
+  assert.equal(parseInviteLink('https://x/foo/j/ABCD23'), null);
+  assert.equal(parseInviteLink('https://x/j/ABCD23/'), 'ABCD23');
+  assert.equal(parseInviteLink('https://x/j/ABCD23?a=1'), 'ABCD23');
+  assert.equal(parseInviteLink('https://x/j/ABCD23#f'), 'ABCD23');
+  assert.equal(parseInviteLink('https://x/j/abc'), null);
+  assert.equal(parseInviteLink('https://x/j/ABCD234'), null);
+  assert.equal(parseInviteLink('/j/ABCD23'), 'ABCD23');
+  for (const ch of 'ILO01') assert.equal(parseInviteLink('https://x/j/ABCD2' + ch), null);
+});

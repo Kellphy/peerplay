@@ -47,6 +47,11 @@ export function defaultOptions(schema: OptionSchema, players: PlayerId[]): Optio
   return out;
 }
 
+function onStep(offset: number, step: number): boolean {
+  const q = offset / step;
+  return Math.abs(q - Math.round(q)) <= 1e-9 * Math.max(1, Math.abs(q));
+}
+
 function checkValue(field: OptionField, v: unknown): string | null {
   const name = field.key;
   switch (field.kind) {
@@ -59,7 +64,7 @@ function checkValue(field: OptionField, v: unknown): string | null {
       if (v === null) return field.offLabel !== undefined ? null : `${name}: null not allowed`;
       if (typeof v !== 'number' || !Number.isFinite(v)) return `${name}: must be a number`;
       if (v < field.min || v > field.max) return `${name}: out of range`;
-      if ((v - field.min) % field.step !== 0) return `${name}: not on a step`;
+      if (!onStep(v - field.min, field.step)) return `${name}: not on a step`;
       return null;
   }
 }
@@ -70,32 +75,35 @@ export function validateOptions(
   players: PlayerId[],
 ): { ok: true; values: OptionValues } | { ok: false; errors: string[] } {
   const defaults = defaultOptions(schema, players);
-  const merged: OptionValues = { ...values };
+  const merged: OptionValues = {};
   const errors: string[] = [];
 
   for (const f of schema) {
+    if (f.kind === 'number' && !(f.step > 0 && Number.isFinite(f.step))) {
+      errors.push(`${f.key}: schema step must be positive`);
+    }
     const given = values[f.key];
     if (isPerPlayer(f)) {
-      const perPlayer: Record<PlayerId, OptionValue> = isRecord(given) ? { ...given } : {};
+      if (given !== undefined && !isRecord(given)) {
+        errors.push(`${f.key}: must be a per-player object`);
+        continue;
+      }
+      const perPlayer: Record<PlayerId, OptionValue> = {};
       for (const p of players) {
-        if (!(p in perPlayer)) perPlayer[p] = f.default as OptionValue;
+        perPlayer[p] = given !== undefined && Object.hasOwn(given, p) ? given[p]! : (f.default as OptionValue);
       }
       merged[f.key] = perPlayer;
-    } else if (given === undefined) {
-      merged[f.key] = defaults[f.key]!;
+    } else {
+      merged[f.key] = given === undefined ? defaults[f.key]! : given;
     }
   }
 
   for (const f of schema) {
-    if (!isVisible(f, merged)) continue;
+    if (!(f.key in merged) || !isVisible(f, merged)) continue;
     const v = merged[f.key];
     if (isPerPlayer(f)) {
-      if (!isRecord(v)) {
-        errors.push(`${f.key}: must be a per-player object`);
-        continue;
-      }
       for (const p of players) {
-        const err = checkValue(f, v[p]);
+        const err = checkValue(f, (v as Record<PlayerId, OptionValue>)[p]);
         if (err) errors.push(`${err} (${p})`);
       }
     } else {

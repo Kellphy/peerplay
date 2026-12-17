@@ -60,6 +60,7 @@ test('timeout', () => {
   assert.ok(r);
   assert.equal(r.match.turnSeq, 1);
   assert.deepEqual(viewFor(ticTacToe, r.match, 'p0').currentPlayers, ['p1']);
+  assert.deepEqual(r.events, [{ type: 'timeout', data: { player: 'p0' } }]);
   assert.equal(applyTimeout(ticTacToe, fresh(null), 0), null);
 });
 
@@ -76,4 +77,23 @@ test('rematch', () => {
   assert.deepEqual(r.players, players);
   assert.deepEqual(r.options, m.options);
   assert.ok(r.state.board.every((c) => c === null));
+});
+
+test('createMatch copies players and options', () => {
+  const opts = { timer: 10 };
+  const ps = [{ id: 'p0', name: 'A' }, { id: 'p1', name: 'B' }];
+  const m = createMatch(ticTacToe, { seed: 1, players: ps, options: opts });
+  assert.notEqual(m.players, ps);
+  assert.notEqual(m.players[0], ps[0]);
+  assert.notEqual(m.options, opts);
+  ps[0]!.name = 'changed'; opts.timer = 99;
+  assert.equal(m.players[0]!.name, 'A');
+  assert.equal(m.options.timer, 10);
+});
+
+test('JSON round trip after a successful move keeps state and rngState', () => {
+  const m = ok(place(fresh(), 'p0', 4));
+  const copy = JSON.parse(JSON.stringify(m)) as MatchState<TttState>;
+  assert.deepEqual(copy, m);
+  assert.equal(copy.rngState, m.rngState);
 });

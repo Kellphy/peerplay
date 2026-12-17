@@ -21,6 +21,6 @@ export function inviteLink(baseUrl: string, code: string): string {
 }
 
 export function parseInviteLink(url: string): string | null {
-  const match = /\/j\/([^/?#]+)\/?(?:[?#].*)?$/.exec(url);
+  const match = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*)?\/j\/([^/?#]+)\/?(?:[?#].*)?$/i.exec(url);
   return match ? normalizeRoomCode(match[1]!) : null;
 }

@@ -71,12 +71,17 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
+function validSeats(v: unknown): v is SeatInfo[] {
+  return Array.isArray(v)
+    && v.every((s) => isObj(s) && isStr(s.id) && isStr(s.name) && typeof s.connected === 'boolean');
+}
+
 function validLobby(v: unknown): v is LobbyInfo {
-  return isObj(v) && isStr(v.roomCode) && Array.isArray(v.seats) && typeof v.started === 'boolean';
+  return isObj(v) && isStr(v.roomCode) && validSeats(v.seats) && typeof v.started === 'boolean';
 }
 
 function validSnapshot(v: unknown): v is PlayerSnapshot {
-  return isObj(v) && isStr(v.you) && isNum(v.turnSeq) && Array.isArray(v.currentPlayers)
+  return isObj(v) && isStr(v.you) && isNum(v.turnSeq) && Array.isArray(v.currentPlayers) && validSeats(v.seats)
     && (v.rematchVotes === undefined || Array.isArray(v.rematchVotes));
 }
 
@@ -120,6 +125,7 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
       return validLobby(m.lobby) ? { t: 'lobby', lobby: m.lobby } : null;
     case 'update':
       if (!validSnapshot(m.snapshot) || !Array.isArray(m.events)) return null;
+      if (!m.events.every((e) => isObj(e) && isStr(e.type))) return null;
       return { t: 'update', snapshot: m.snapshot, events: m.events as GameEvent[] };
     case 'rejected':
       return isStr(m.code) ? { t: 'rejected', code: m.code } : null;

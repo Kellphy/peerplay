@@ -66,3 +66,35 @@ test('all / any conditions', () => {
   assert.equal(isVisible(any, { mode: 'a', hard: false }), true);
   assert.equal(isVisible(any, { mode: 'b', hard: true }), true);
 });
+
+test('fractional steps and non-positive steps', () => {
+  const s = (step: number): OptionSchema => [{ kind: 'number', key: 'n', label: 'N', min: 0, max: 1, step, default: 0 }];
+  assert.equal(validateOptions(s(0.1), { n: 0.3 }, players).ok, true);
+  assert.equal(validateOptions(s(0.1), { n: 0.35 }, players).ok, false);
+  assert.equal(validateOptions(s(0), { n: 0 }, players).ok, false);
+  assert.equal(validateOptions(s(-1), { n: 0 }, players).ok, false);
+});
+
+test('non-object per-player value is an error', () => {
+  for (const bad of ['en', 5, null, true, ['en']]) {
+    const r = validateOptions(schema, { mode: 'b', lang: bad as never }, players);
+    assert.equal(r.ok, false, JSON.stringify(bad));
+  }
+  assert.equal(validateOptions(schema, { mode: 'a', lang: 'en' as never }, players).ok, false);
+});
+
+test('unknown keys and unknown player entries are dropped', () => {
+  const r = validateOptions(schema, { mode: 'b', extra: 1, lang: { p0: 'ro', p9: 'ro' } }, players);
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.deepEqual(r.values, { mode: 'b', timer: null, lang: { p0: 'ro', p1: 'en' }, hard: false });
+  }
+});
+
+test('conditions on per-player keys never hold; null accepted with offLabel; wrong types rejected', () => {
+  const f: OptionField = { kind: 'toggle', key: 'x', label: 'X', default: false, visibleWhen: { key: 'lang', in: ['en'] } };
+  assert.equal(isVisible(f, { lang: { p0: 'en' } }), false);
+  assert.equal(validateOptions(schema, { timer: null }, players).ok, true);
+  assert.equal(validateOptions(schema, { hard: 'yes' as never }, players).ok, false);
+  assert.equal(validateOptions(schema, { timer: '45' as never }, players).ok, false);
+});

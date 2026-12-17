@@ -16,7 +16,12 @@ export function createRng(seed: number): Rng {
   };
   return {
     next,
-    int: (maxExclusive) => Math.floor(next() * maxExclusive),
+    int: (maxExclusive) => {
+      if (!Number.isInteger(maxExclusive) || maxExclusive <= 0) {
+        throw new RangeError('int(maxExclusive) needs a positive integer');
+      }
+      return Math.floor(next() * maxExclusive);
+    },
     shuffle: <T>(items: readonly T[]): T[] => {
       const out = items.slice();
       for (let i = out.length - 1; i > 0; i--) {
