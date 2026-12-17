@@ -1,10 +1,10 @@
 import { Peer, PeerErrorType } from 'peerjs';
-import type { DataConnection, PeerOptions } from 'peerjs';
+import type { PeerOptions } from 'peerjs';
 import { createReconnectScheduler } from '../reconnect.ts';
 import { systemClock } from '../transport.ts';
 import type { Channel, GuestConnector, HostTransport } from '../transport.ts';
 import type { NetConfig } from './relay.ts';
-import { watchIce } from './ice-watch.ts';
+import { DirectChannel } from './direct-channel.ts';
 
 export const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }];
 
@@ -26,65 +26,6 @@ function peerOptions(cfg: NetConfig): PeerOptions {
 }
 
 const peerIdFor = (roomCode: string) => 'peerplay-' + roomCode;
-
-class DirectChannel implements Channel {
-  readonly kind = 'direct' as const;
-  readonly peerId: string;
-  private readonly conn: DataConnection;
-  private readonly onCloseExtra: () => void;
-  private messageCbs = new Set<(msg: unknown) => void>();
-  private closeCbs = new Set<() => void>();
-  private closed = false;
-  private readonly stopIce: () => void;
-
-  constructor(conn: DataConnection, onCloseExtra: () => void = () => {}) {
-    this.conn = conn;
-    this.peerId = conn.peer;
-    this.onCloseExtra = onCloseExtra;
-    conn.on('data', (data) => {
-      if (this.closed || !data || typeof data !== 'object') return;
-      for (const cb of [...this.messageCbs]) cb(data);
-    });
-    conn.on('close', () => this.markClosed());
-    conn.on('error', () => {
-      this.markClosed();
-      conn.close();
-    });
-    // A vanished peer often never fires 'close'; ICE failure is the quicker signal.
-    this.stopIce = watchIce(conn.peerConnection, () => {
-      this.markClosed();
-      conn.close();
-    }, systemClock);
-  }
-
-  send(msg: unknown): void {
-    if (this.closed) return;
-    this.conn.send(msg);
-  }
-
-  onMessage(cb: (msg: unknown) => void): () => void {
-    this.messageCbs.add(cb);
-    return () => this.messageCbs.delete(cb);
-  }
-
-  onClose(cb: () => void): () => void {
-    this.closeCbs.add(cb);
-    return () => this.closeCbs.delete(cb);
-  }
-
-  private markClosed(): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.stopIce();
-    for (const cb of [...this.closeCbs]) cb();
-    this.onCloseExtra();
-  }
-
-  close(): void {
-    this.conn.close();
-    this.markClosed();
-  }
-}
 
 /** Channels are unbuffered: attach onMessage/onClose synchronously in onChannel. */
 export function createPeerHost(

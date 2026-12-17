@@ -136,6 +136,35 @@ test('pagehide sends bye; the guest reconnects to the same seat afterwards', asy
   }
 });
 
+test('a refused guest removes its pagehide listener', async () => {
+  let listeners = 0;
+  const win = {
+    addEventListener(type: string) { if (type === 'pagehide') listeners++; },
+    removeEventListener(type: string) { if (type === 'pagehide') listeners--; },
+  };
+  (globalThis as { window?: unknown }).window = win;
+  try {
+    const net = createMemoryNetwork();
+    const clock = createFakeClock();
+    createHostSession({
+      game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+      store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
+    });
+    const g = createGuestSession({
+      connector: net.guest(), roomCode: 'ABC234', name: 'Ana', game: { id: 'tic-tac-toe', version: 99 },
+      store: createMemoryStore(), clock,
+    });
+    assert.equal(listeners, 1);
+    const r = await g.connect();
+    assert.deepEqual(r, { ok: false, reason: 'version_mismatch' });
+    assert.equal(listeners, 0);
+    g.close();
+    assert.equal(listeners, 0);
+  } finally {
+    delete (globalThis as { window?: unknown }).window;
+  }
+});
+
 test('a raw channel can resume its seat with the token after bye', async () => {
   const { net, host } = setup();
   const ch = await net.guest().connect('ABC234');

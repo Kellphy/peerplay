@@ -165,6 +165,7 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
         return;
       case 'refused':
         stopped = true;
+        unlisten();
         detach();
         ch.close();
         setState('disconnected');
@@ -240,6 +241,9 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
   const win = (globalThis as { window?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> }).window;
   const canListen = typeof win?.addEventListener === 'function';
   if (canListen) win!.addEventListener('pagehide', sayBye);
+  function unlisten(): void {
+    if (canListen) win!.removeEventListener('pagehide', sayBye);
+  }
 
   return {
     connect() {
@@ -275,7 +279,7 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
     close() {
       if (stopped) return;
       sayBye();
-      if (canListen) win!.removeEventListener('pagehide', sayBye);
+      unlisten();
       stopped = true;
       cancelRetry?.();
       cancelRetry = null;
