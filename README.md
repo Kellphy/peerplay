@@ -79,7 +79,7 @@ createGuestConnector(cfg: { baseUrl: string }, clock: Clock, opts?: { directTime
 fetchServerMode(cfg: { baseUrl: string }): Promise<ConnectionMode>
 ```
 
-`directTimeoutMs` (default 6000, `DEFAULT_DIRECT_TIMEOUT_MS`) is how long an `auto` guest waits for the direct link before it also starts the relay; the first one to open wins. A failed direct attempt falls back at once (no retry). `onDirectFailed(cause)` is called with why it failed, for logging: a PeerJS error type such as `peer-unavailable` or `network`, `conn-error`, `conn-close`, or `timeout` (the direct dial's own 10 s deadline). With the bundled PeerServer, a dial to a host id that is not registered yet is queued and only fails with `peer-unavailable` after about 5 s.
+`directTimeoutMs` (default 6000, `DEFAULT_DIRECT_TIMEOUT_MS`) is how long an `auto` guest waits for the direct link before it also starts the relay; the first one to open wins. A failed direct attempt falls back at once (no retry). `onDirectFailed(cause)` is called with why it failed, for logging: a PeerJS error type such as `peer-unavailable` or `network`, `conn-error`, `conn-close`, or `timeout` (the direct dial's own 10 s deadline). With the bundled PeerServer, a dial to a host id that is not registered yet is queued and only fails with `peer-unavailable` after about 5 s. The hook can also fire after the relay has already been chosen (the direct dial kept running and failed later); it reports the direct path only.
 
 ```ts
 createGuestConnector(cfg, clock, { directTimeoutMs: 6000, onDirectFailed: (cause) => console.info('direct failed:', cause) });
