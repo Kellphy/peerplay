@@ -1,5 +1,7 @@
 import { Peer, PeerErrorType } from 'peerjs';
-import type { PeerOptions } from 'peerjs';
+import type { DataConnection, PeerOptions } from 'peerjs';
+import { connectViaPeer } from './peer-connect.ts';
+import type { PeerLike } from './peer-connect.ts';
 import { createReconnectScheduler } from '../reconnect.ts';
 import { systemClock } from '../transport.ts';
 import type { Channel, GuestConnector, HostTransport } from '../transport.ts';
@@ -103,29 +105,12 @@ export function createPeerHost(
 export function createPeerConnector(cfg: NetConfig): GuestConnector {
   return {
     connect(roomCode) {
-      return new Promise<Channel>((resolve, reject) => {
-        const peer = new Peer(peerOptions(cfg));
-        let settled = false;
-        const fail = (e: Error) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          peer.destroy();
-          reject(e);
-        };
-        const timer = setTimeout(() => fail(new Error('timeout')), CONNECT_TIMEOUT_MS);
-        peer.on('error', () => fail(new Error('failed')));
-        peer.on('open', () => {
-          const conn = peer.connect(peerIdFor(roomCode), { serialization: 'json', reliable: true });
-          conn.on('open', () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            resolve(new DirectChannel(conn, () => peer.destroy()));
-          });
-          conn.on('error', () => fail(new Error('failed')));
-          conn.on('close', () => fail(new Error('failed')));
-        });
+      return connectViaPeer<DataConnection>({
+        createPeer: () => new Peer(peerOptions(cfg)) as unknown as PeerLike,
+        targetId: peerIdFor(roomCode),
+        wrap: (conn, destroyPeer) => new DirectChannel(conn, destroyPeer),
+        timeoutMs: CONNECT_TIMEOUT_MS,
+        clock: systemClock,
       });
     },
   };
