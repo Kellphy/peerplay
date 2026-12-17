@@ -3,7 +3,7 @@ import type { HostConfig, HostSession } from './host.ts';
 import type { MatchState } from './match.ts';
 import type { ConnectionMode } from './protocol.ts';
 import type { OptionValues } from './options.ts';
-import type { PlayerId } from './types.ts';
+import type { KeyValueStore, PlayerId } from './types.ts';
 
 export interface StoredHost {
   v: 1;
@@ -16,6 +16,8 @@ export interface StoredHost {
   seats: { id: PlayerId; name: string; token: string | null }[];
   match: MatchState<unknown> | null;
   timerRemainingMs: number | null;
+  /** Relay room secret, so the app can re-open the same room code (absent in older records). */
+  hostSecret?: string;
 }
 
 export const hostStorageKey = (roomCode: string): string => `peerplay:host:${roomCode}`;
@@ -41,7 +43,17 @@ function parseStored(text: string | null): StoredHost | null {
     if (!Array.isArray(v.seats) || !v.seats.every(validSeat) || !v.seats.some((s) => s.id === 'p0')) return null;
     if (v.match !== null && !validMatch(v.match)) return null;
     if (v.started && v.match === null) return null;
+    if (v.hostSecret !== undefined && typeof v.hostSecret !== 'string') return null;
     return v;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the saved host record for `roomCode` (e.g. to get `hostSecret` before re-opening the room). */
+export async function loadStoredHost(store: KeyValueStore, roomCode: string): Promise<StoredHost | null> {
+  try {
+    return parseStored(await store.get(hostStorageKey(roomCode)));
   } catch {
     return null;
   }
@@ -50,12 +62,7 @@ function parseStored(text: string | null): StoredHost | null {
 export async function restoreHostSession<S>(
   cfg: Omit<HostConfig<S>, 'options' | 'seed'>,
 ): Promise<HostSession | null> {
-  let stored: StoredHost | null;
-  try {
-    stored = parseStored(await cfg.store.get(hostStorageKey(cfg.roomCode)));
-  } catch {
-    return null;
-  }
+  const stored = await loadStoredHost(cfg.store, cfg.roomCode);
   if (!stored || stored.gameId !== cfg.game.id || stored.gameVersion !== cfg.game.version) return null;
   return createHostSession(cfg, stored);
 }

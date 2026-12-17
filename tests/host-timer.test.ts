@@ -73,7 +73,7 @@ test('no timer when the option is off', async () => {
   assert.equal(host.snapshot()!.timer.remainingMs, null);
 });
 
-test('rematch needs every seated player; votes before the end are ignored', async () => {
+test('rematch needs every connected player; votes before the end are ignored', async () => {
   const { host, guest } = await setup();
   const hostUpdates: any[] = [];
   host.on('update', (s) => hostUpdates.push(s));

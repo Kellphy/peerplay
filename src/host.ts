@@ -25,6 +25,8 @@ export interface HostConfig<S> {
   options?: OptionValues;
   seed?: number;
   makeToken?: () => string;
+  /** Saved with the host record so the app can re-open the same relay room after a restart. */
+  hostSecret?: string;
   onError?: (err: unknown) => void;
 }
 
@@ -42,7 +44,8 @@ export interface HostSession {
   on(event: 'lobby', cb: (l: LobbyInfo) => void): () => void;
   on(event: 'update', cb: (s: PlayerSnapshot, events: GameEvent[]) => void): () => void;
   on(event: 'presence', cb: (from: PlayerId, data: unknown) => void): () => void;
-  close(): void;
+  /** Saves one last time and stops; the promise resolves after that write (awaiting is optional). */
+  close(): Promise<void>;
 }
 
 interface Seat {
@@ -56,6 +59,8 @@ interface Seat {
 const HOST_ID: PlayerId = 'p0';
 export const MAX_SEATS = 6;
 const SAVE_INTERVAL_MS = 2000;
+const PENDING_TIMEOUT_MS = 10_000;
+const MAX_PENDING = 16;
 
 export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost): HostSession {
   const { game } = cfg;
@@ -66,12 +71,14 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     }))
     : [{ id: HOST_ID, name: cfg.hostName, token: makeToken(), channel: null, connected: true }];
   const bySeatChannel = new Map<Channel, Seat>();
-  const pending = new Set<Channel>();
+  /** Pre-hello channels in arrival order, with the cancel for their expiry timer. */
+  const pending = new Map<Channel, () => void>();
   const offs: Array<() => void> = [];
   let optionValues: OptionValues = restored?.options ?? cfg.options ?? {};
   let match: MatchState<S> | null = restored?.started ? (restored.match as MatchState<S>) : null;
   let closed = false;
   let rematchVotes: PlayerId[] = [];
+  const hostSecret = cfg.hostSecret ?? restored?.hostSecret;
 
   let timerRemaining: number | null = restored ? restored.timerRemainingMs : null;
   let timerDeadline: number | null = null;
@@ -187,6 +194,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         seats: seats.map((s) => ({ id: s.id, name: s.name, token: s.token })),
         match: match as MatchState<unknown> | null,
         timerRemainingMs: match ? timerNow() : null,
+        ...(hostSecret === undefined ? {} : { hostSecret }),
       };
       json = JSON.stringify(data);
     } catch (err) {
@@ -212,13 +220,20 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
   function voteRematch(id: PlayerId): void {
     if (closed || !match || !match.result || rematchVotes.includes(id)) return;
     rematchVotes.push(id);
-    if (seats.every((s) => rematchVotes.includes(s.id))) {
-      match = newRematch(game, match, randomSeed());
-      rematchVotes = [];
-      resetTimer();
-      persist();
-    }
+    if (!maybeStartRematch()) broadcastUpdate([]);
+  }
+
+  /** Starts the rematch once every connected seat voted and enough seats are connected. */
+  function maybeStartRematch(): boolean {
+    if (closed || !match || !match.result || rematchVotes.length === 0) return false;
+    const online = seats.filter((s) => s.connected);
+    if (online.length < game.minPlayers || !online.every((s) => rematchVotes.includes(s.id))) return false;
+    match = newRematch(game, match, randomSeed());
+    rematchVotes = [];
+    resetTimer();
+    persist();
     broadcastUpdate([]);
+    return true;
   }
 
   const eventsFor = (events: GameEvent[], id: PlayerId) =>
@@ -273,7 +288,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         if (old) bySeatChannel.delete(old);
         owner.channel = ch;
         owner.connected = true;
-        pending.delete(ch);
+        unpend(ch);
         bySeatChannel.set(ch, owner);
         old?.close();
         send(ch, { t: 'welcome', seat: owner.id, token: owner.token, lobby: lobby() });
@@ -293,7 +308,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     const seat: Seat = { id: `p${n}`, name: m.name.trim().slice(0, 32), token: makeToken(), channel: ch, connected: true };
     seats.push(seat);
     seats.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
-    pending.delete(ch);
+    unpend(ch);
     bySeatChannel.set(ch, seat);
     send(ch, { t: 'welcome', seat: seat.id, token: seat.token, lobby: lobby() });
     broadcastLobby();
@@ -351,7 +366,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
   }
 
   function handleClose(ch: Channel): void {
-    pending.delete(ch);
+    unpend(ch);
     const seat = bySeatChannel.get(ch);
     if (!seat) return;
     bySeatChannel.delete(ch);
@@ -366,13 +381,25 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
       reconcileTimer();
       persist();
       broadcastLobby();
-      broadcastUpdate([]);
+      if (!maybeStartRematch()) broadcastUpdate([]);
     }
+  }
+
+  function unpend(ch: Channel): void {
+    pending.get(ch)?.();
+    pending.delete(ch);
   }
 
   offs.push(cfg.transport.onChannel((ch) => {
     if (closed) return ch.close();
-    pending.add(ch);
+    if (pending.size >= MAX_PENDING) {
+      const oldest = pending.keys().next().value!;
+      unpend(oldest);
+      oldest.close();
+    }
+    pending.set(ch, cfg.clock.setTimer(PENDING_TIMEOUT_MS, () => {
+      if (pending.has(ch)) ch.close();
+    }));
     ch.onMessage((raw) => handleMessage(ch, raw));
     ch.onClose(() => handleClose(ch));
   }));
@@ -434,13 +461,15 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     matchState: () => match as MatchState<unknown> | null,
     on: on as HostSession['on'],
     close() {
-      if (closed) return;
+      if (closed) return writeChain;
       persist();
       closed = true;
       stopTimer();
       for (const off of offs) off();
-      for (const ch of [...pending, ...bySeatChannel.keys()]) ch.close();
+      for (const cancel of pending.values()) cancel();
+      for (const ch of [...pending.keys(), ...bySeatChannel.keys()]) ch.close();
       cfg.transport.close();
+      return writeChain;
     },
   };
 }
