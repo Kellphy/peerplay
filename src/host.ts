@@ -34,7 +34,7 @@ export interface HostSession {
   readonly roomCode: string;
   lobby(): LobbyInfo;
   setOptions(values: OptionValues): { ok: true } | { ok: false; errors: string[] };
-  start(): { ok: true } | { ok: false; reason: 'not_enough_players' | 'invalid_options' | 'already_started' };
+  start(): { ok: true } | { ok: false; reason: 'not_enough_players' | 'invalid_options' | 'already_started' | 'closed' };
   move(name: string, args?: unknown): Rejection | null;
   presence(data: unknown): void;
   rematch(): void;
@@ -252,9 +252,11 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
   }
 
   function broadcastLobby(): void {
-    const l = lobby();
-    for (const s of seats) if (s.channel && s.connected) send(s.channel, { t: 'lobby', lobby: l });
-    for (const cb of [...lobbyCbs]) guard(() => cb(l));
+    guard(() => {
+      const l = lobby();
+      for (const s of seats) if (s.channel && s.connected) send(s.channel, { t: 'lobby', lobby: l });
+      for (const cb of [...lobbyCbs]) guard(() => cb(l));
+    });
   }
 
   function broadcastUpdate(events: GameEvent[]): void {
@@ -291,7 +293,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         unpend(ch);
         bySeatChannel.set(ch, owner);
         old?.close();
-        send(ch, { t: 'welcome', seat: owner.id, token: owner.token, lobby: lobby() });
+        guard(() => send(ch, { t: 'welcome', seat: owner.id, token: owner.token, lobby: lobby() }));
         reconcileTimer();
         broadcastLobby();
         if (match) {
@@ -310,7 +312,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     seats.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
     unpend(ch);
     bySeatChannel.set(ch, seat);
-    send(ch, { t: 'welcome', seat: seat.id, token: seat.token, lobby: lobby() });
+    guard(() => send(ch, { t: 'welcome', seat: seat.id, token: seat.token, lobby: lobby() }));
     broadcastLobby();
     persist();
   }
@@ -426,7 +428,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
       return { ok: true };
     },
     start() {
-      if (closed) return { ok: false, reason: 'already_started' };
+      if (closed) return { ok: false, reason: 'closed' };
       if (match) return { ok: false, reason: 'already_started' };
       if (seats.length < game.minPlayers) return { ok: false, reason: 'not_enough_players' };
       const v = validateOptions(game.options, optionValues, seatIds());

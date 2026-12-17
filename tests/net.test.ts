@@ -89,3 +89,23 @@ test('auto rejects with the relay error when relay fails while direct never sett
   clock.advance(10000);
   await assert.rejects(p, { message: 'no_room' });
 });
+
+test('auto: a direct channel resolving after the relay already rejected is closed and nothing else happens', async () => {
+  const clock = createFakeClock();
+  let relayCalls = 0;
+  let resolveDirect!: (c: Channel) => void;
+  const p = connectWithFallback({
+    mode: 'auto', clock,
+    direct: () => new Promise<Channel>((r) => { resolveDirect = r; }),
+    relay: () => { relayCalls++; return Promise.reject(new Error('no_room')); },
+  });
+  clock.advance(10000);
+  await assert.rejects(p, { message: 'no_room' });
+  let closed = 0;
+  resolveDirect({ ...fakeChannel('direct'), close() { closed++; } });
+  await flush();
+  clock.advance(60000);
+  await flush();
+  assert.equal(closed, 1);
+  assert.equal(relayCalls, 1);
+});

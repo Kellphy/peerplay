@@ -154,3 +154,61 @@ test('hostSecret is saved and loadStoredHost reads it back; older records still 
   assert.ok(restored);
   assert.equal(await loadStoredHost(store, 'NOPE22'), null);
 });
+
+test('a game.view throw after a move commit reaches onError and the session keeps working', async () => {
+  const errors: unknown[] = [];
+  const counter: GameDefinition<{ n: number }> = {
+    id: 'counter', version: 1, minPlayers: 2, maxPlayers: 2, options: [],
+    setup: () => ({ n: 0 }),
+    moves: { inc: (s) => ({ state: { n: s.n + 1 } }) },
+    view: (s) => {
+      if (s.n === 1) throw new Error('view boom');
+      return s;
+    },
+    currentPlayers: () => ['p0'],
+    result: (s) => (s.n >= 5 ? { winners: ['p0'], reason: 'end' } : null),
+  };
+  const { host, join } = setup(counter, createMemoryStore(), { onError: (e: unknown) => errors.push(e) });
+  const a = await join('Ana');
+  const updates: number[] = [];
+  host.on('update', (s) => updates.push(s.turnSeq));
+  host.start();
+  assert.equal(host.move('inc'), null);
+  await flush();
+  assert.equal(errors.length >= 1, true);
+  assert.equal((errors[0] as Error).message, 'view boom');
+  assert.equal(host.matchState()!.turnSeq, 1);
+  assert.equal(host.move('inc'), null);
+  await flush();
+  assert.equal(host.matchState()!.turnSeq, 2);
+  assert.deepEqual(updates, [0, 2]);
+  assert.equal(a.got.at(-1).snapshot.turnSeq, 2);
+});
+
+test('start() after close() reports closed', async () => {
+  const { host, join } = setup();
+  await join('Ana');
+  await host.close();
+  assert.deepEqual(host.start(), { ok: false, reason: 'closed' });
+});
+
+test('a throw while building welcome/lobby goes to onError, not out of the channel callback', async (t) => {
+  const errors: unknown[] = [];
+  const consoleErr = t.mock.method(console, 'error', () => {});
+  let broken = false;
+  const game: GameDefinition<{ done: boolean }> = {
+    ...raceGame,
+    get options() {
+      if (broken) throw new Error('options boom');
+      return [];
+    },
+  };
+  const { join, host } = setup(game, createMemoryStore(), { onError: (e: unknown) => errors.push(e) });
+  broken = true;
+  await join('Ana');
+  assert.ok(errors.length >= 1);
+  assert.equal((errors[0] as Error).message, 'options boom');
+  assert.equal(consoleErr.mock.callCount(), 0);
+  broken = false;
+  assert.equal(host.lobby().seats.length, 2);
+});

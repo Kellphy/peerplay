@@ -129,3 +129,49 @@ test('drop is abrupt: in-flight messages are lost, both ends close', async () =>
   await flush();
   assert.deepEqual(log, ['close']);
 });
+
+test('a throwing callback does not skip the others', async (t) => {
+  const err = t.mock.method(console, 'error', () => {});
+  const { net, host, hostChans, g } = await setup();
+  const h = hostChans[0]!;
+  const log: string[] = [];
+  h.onMessage(() => { throw new Error('boom'); });
+  h.onMessage((m) => log.push('msg:' + m));
+  g.onClose(() => { throw new Error('boom'); });
+  g.onClose(() => log.push('gclose'));
+  const seen: string[] = [];
+  host.onChannel(() => { throw new Error('boom'); });
+  host.onChannel((c) => seen.push(c.peerId));
+  await net.guest().connect('ABC234');
+  g.send('hi');
+  await flush();
+  net.drop(h.peerId);
+  assert.deepEqual(log, ['msg:hi', 'gclose']);
+  assert.equal(seen.length, 1);
+  assert.equal(err.mock.callCount(), 3);
+});
+
+test('fake clock advance ends at the target even if a callback throws', () => {
+  const c = createFakeClock(0);
+  const log: string[] = [];
+  c.setTimer(10, () => { throw new Error('boom'); });
+  c.setTimer(20, () => log.push('later'));
+  assert.throws(() => c.advance(50), { message: 'boom' });
+  assert.equal(c.now(), 50);
+  c.advance(0);
+  assert.deepEqual(log, ['later']);
+});
+
+test('onClose fires exactly once for close-then-drop and drop-then-close', async () => {
+  for (const order of ['close-drop', 'drop-close']) {
+    const { net, hostChans, g } = await setup();
+    const h = hostChans[0]!;
+    let hc = 0, gc = 0;
+    h.onClose(() => hc++);
+    g.onClose(() => gc++);
+    if (order === 'close-drop') { h.close(); net.drop(h.peerId); } else { net.drop(h.peerId); h.close(); g.close(); }
+    await flush();
+    assert.equal(hc, 1, order);
+    assert.equal(gc, 1, order);
+  }
+});

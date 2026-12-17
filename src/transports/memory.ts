@@ -1,5 +1,15 @@
 import type { Channel, GuestConnector, HostTransport } from '../transport.ts';
 
+function callAll<A extends unknown[]>(cbs: Iterable<(...args: A) => void>, ...args: A): void {
+  for (const cb of [...cbs]) {
+    try {
+      cb(...args);
+    } catch (err) {
+      console.error('memory transport: callback threw', err);
+    }
+  }
+}
+
 interface End {
   channel: Channel;
   peer: End;
@@ -23,7 +33,7 @@ function createEnd(peerId: string, onClosed: () => void): End {
     if (end.closed) return;
     end.closed = true;
     end.sendClosed = true;
-    for (const cb of [...end.closeCbs]) cb();
+    callAll(end.closeCbs);
   };
   end.channel = {
     peerId,
@@ -33,7 +43,7 @@ function createEnd(peerId: string, onClosed: () => void): End {
       const copy = structuredClone(msg);
       const peer = end.peer;
       queueMicrotask(() => {
-        if (!peer.closed) for (const cb of [...peer.messageCbs]) cb(copy);
+        if (!peer.closed) callAll(peer.messageCbs, copy);
       });
     },
     onMessage(cb) {
@@ -103,7 +113,7 @@ export function createMemoryNetwork(): {
           guest.peer = host;
           connections.set(id, { host, guest, room });
           room.ends.add(host);
-          for (const cb of [...room.channelCbs]) cb(host.channel);
+          callAll(room.channelCbs, host.channel);
           return guest.channel;
         },
       };

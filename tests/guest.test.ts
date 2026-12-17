@@ -401,3 +401,22 @@ test('connect after a refusal resolves closed', async () => {
   assert.equal((await b.connect()).ok, false);
   assert.deepEqual(await b.connect(), { ok: false, reason: 'closed' });
 });
+test('a late welcome on a channel that already timed out is ignored', async () => {
+  const { clock, store, mk } = setup();
+  const s = scripted();
+  const a = fakeChannel();
+  s.queue.push(Promise.resolve(a.channel));
+  const g = mk('ABC234', s.connector);
+  const seen: string[] = [];
+  g.on('lobby', () => seen.push('lobby'));
+  const p = g.connect();
+  await flush();
+  clock.advance(10000);
+  assert.deepEqual(await p, { ok: false, reason: 'timeout' });
+  a.emit(welcome);
+  await flush();
+  assert.deepEqual(seen, []);
+  assert.equal(g.lobby(), null);
+  assert.equal(g.connection(), 'disconnected');
+  assert.equal(store.dump()['peerplay:guest:ABC234'], undefined);
+});

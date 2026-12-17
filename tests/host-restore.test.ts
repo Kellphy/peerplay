@@ -110,7 +110,7 @@ test('killed host (no close) restores at most one save interval of stale time', 
   const clock = createFakeClock();
   const net1 = createMemoryNetwork();
   const host = createHostSession({ ...base(net1, store, clock), seed: 1, options: { timer: 10 } });
-  const a = await connect(net1);
+  await connect(net1);
   host.start();
   clock.advance(4500);
   await flush();
@@ -119,7 +119,6 @@ test('killed host (no close) restores at most one save interval of stale time', 
   const snap = restored.snapshot()!;
   assert.ok(snap.timer.remainingMs! <= 6000 && snap.timer.remainingMs! > 0);
   assert.equal(snap.timer.paused, true);
-  void a;
 });
 
 test('persistNow writes immediately', async () => {
@@ -132,4 +131,48 @@ test('persistNow writes immediately', async () => {
   clock.advance(1000);
   await host.persistNow();
   assert.equal(JSON.parse(store.dump()[KEY]!).timerRemainingMs, 9000);
+});
+test('a store whose set rejects reports to onError and the session continues', async () => {
+  const errors: unknown[] = [];
+  const store = createMemoryStore();
+  let failing = true;
+  const flaky = {
+    ...store,
+    async set(key: string, value: string) {
+      if (failing) throw new Error('disk full');
+      return store.set(key, value);
+    },
+  };
+  const net = createMemoryNetwork();
+  const host = createHostSession({ ...base(net, flaky), seed: 1, onError: (e) => errors.push(e) });
+  await connect(net);
+  host.start();
+  await host.persistNow();
+  assert.ok(errors.length >= 1);
+  assert.equal((errors[0] as Error).message, 'disk full');
+  assert.equal(host.move('place', { cell: 4 }), null);
+  failing = false;
+  await host.persistNow();
+  assert.equal(JSON.parse(store.dump()[KEY]!).match.turnSeq, 1);
+});
+
+test('overlapping writes: the last state wins', async () => {
+  const store = createMemoryStore();
+  const slow = {
+    ...store,
+    async set(key: string, value: string) {
+      const turn = JSON.parse(value).match?.turnSeq ?? -1;
+      await new Promise<void>((r) => setTimeout(r, turn === 0 ? 30 : 1));
+      return store.set(key, value);
+    },
+  };
+  const net = createMemoryNetwork();
+  const host = createHostSession({ ...base(net, slow), seed: 1 });
+  const a = await connect(net);
+  host.start();
+  host.move('place', { cell: 4 });
+  a.ch.send({ t: 'move', name: 'place', args: { cell: 0 }, turnSeq: 1 });
+  await flush();
+  await host.persistNow();
+  assert.equal(JSON.parse(store.dump()[KEY]!).match.turnSeq, 2);
 });

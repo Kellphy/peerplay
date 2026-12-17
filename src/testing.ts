@@ -18,17 +18,20 @@ export function createFakeClock(start = 0): Clock & { advance(ms: number): void 
     },
     advance(ms) {
       const target = time + ms;
-      for (;;) {
-        let next: [number, { due: number; cb: () => void }] | undefined;
-        for (const entry of timers) {
-          if (entry[1].due <= target && (!next || entry[1].due < next[1].due)) next = entry;
+      try {
+        for (;;) {
+          let next: [number, { due: number; cb: () => void }] | undefined;
+          for (const entry of timers) {
+            if (entry[1].due <= target && (!next || entry[1].due < next[1].due)) next = entry;
+          }
+          if (!next) break;
+          timers.delete(next[0]);
+          time = Math.max(time, next[1].due);
+          next[1].cb();
         }
-        if (!next) break;
-        timers.delete(next[0]);
-        time = Math.max(time, next[1].due);
-        next[1].cb();
+      } finally {
+        time = target;
       }
-      time = target;
     },
   };
 }
@@ -49,6 +52,8 @@ export function createMemoryStore(): KeyValueStore & { dump(): Record<string, st
   };
 }
 
+// Yields to the event loop five times so queued microtasks and immediates (memory-transport
+// deliveries, async store writes) settle. It does not advance fake clocks.
 export async function flush(): Promise<void> {
   for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r));
 }
