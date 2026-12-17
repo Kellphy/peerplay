@@ -63,6 +63,7 @@ test('host close unregisters room and closes channels', async () => {
   let closed = 0;
   g.onClose(() => closed++);
   host.close();
+  await flush();
   assert.equal(closed, 1);
   assert.equal(hostChans.length, 1);
   await assert.rejects(net.guest().connect('ABC234'), { message: 'no_room' });
@@ -102,4 +103,29 @@ test('memory store', async () => {
   assert.deepEqual(s.dump(), { k: 'v' });
   await s.remove('k');
   assert.equal(await s.get('k'), null);
+});
+
+test('message sent before close is delivered, then onClose', async () => {
+  const { hostChans, g } = await setup();
+  const h = hostChans[0]!;
+  const log: string[] = [];
+  g.onMessage((m) => log.push('msg:' + m));
+  g.onClose(() => log.push('close'));
+  h.send('refused');
+  h.close();
+  h.send('late');
+  await flush();
+  assert.deepEqual(log, ['msg:refused', 'close']);
+});
+
+test('drop is abrupt: in-flight messages are lost, both ends close', async () => {
+  const { net, hostChans, g } = await setup();
+  const h = hostChans[0]!;
+  const log: string[] = [];
+  g.onMessage((m) => log.push('msg:' + m));
+  g.onClose(() => log.push('close'));
+  h.send('lost');
+  net.drop(h.peerId);
+  await flush();
+  assert.deepEqual(log, ['close']);
 });
