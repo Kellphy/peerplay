@@ -8,3 +8,5 @@ export * from './transport.ts';
 export { createMemoryNetwork } from './transports/memory.ts';
 export * from './host.ts';
 export * from './guest.ts';
+export * from './net.ts';
+export * from './transports/relay.ts';
