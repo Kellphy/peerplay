@@ -121,7 +121,7 @@ Run `docker compose up -d` again after the change.
 
 Set in `docker-compose.yml` under `environment:`, then `docker compose up -d`.
 
-- `auto` (default): phones try a direct link first and fall back to the relay after 10 s.
+- `auto` (default): phones try a direct link first and fall back to the relay after 6 s (at once if the direct attempt fails).
 - `peered`: direct phone-to-phone only; the relay is not used.
 - `hosted`: always relay through this server.
 

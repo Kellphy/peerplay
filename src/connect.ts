@@ -57,8 +57,10 @@ export async function openHost(
 }
 
 export interface GuestConnectorOptions {
-  /** Auto rooms: start the relay after this many ms without a direct link. Default 4000 (DEFAULT_DIRECT_TIMEOUT_MS). */
+  /** Auto rooms: start the relay after this many ms without a direct link. Default 6000 (DEFAULT_DIRECT_TIMEOUT_MS). */
   directTimeoutMs?: number;
+  /** Called with the cause when a direct attempt fails, e.g. `peer-unavailable`, `conn-close`, `timeout`. */
+  onDirectFailed?: (cause: string) => void;
 }
 
 export function createGuestConnector(cfg: NetConfig, clock: Clock, opts: GuestConnectorOptions = {}): GuestConnector {
@@ -73,6 +75,7 @@ export function createGuestConnector(cfg: NetConfig, clock: Clock, opts: GuestCo
         direct: () => createPeerConnector(cfg).connect(code),
         relay: () => createRelayConnector(cfg, clock).connect(code),
         directTimeoutMs: opts.directTimeoutMs,
+        onDirectFailed: opts.onDirectFailed,
         clock,
       });
     },

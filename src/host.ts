@@ -309,7 +309,8 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         reconcileTimer();
         broadcastLobby();
         if (match) {
-          send(ch, { t: 'update', snapshot: snapshotFor(owner.id)!, events: [] });
+          // Everyone's snapshot lists this seat's connected/transport, so update all players.
+          broadcastUpdate([]);
           persist();
         }
         return;

@@ -6,7 +6,7 @@
 
 ## Guests are stuck on "Connecting"
 
-The direct link may be blocked. Switch the room to **Hosted** (or set the service's `CONNECTION_MODE` to `hosted`): everything then goes through the service. In `auto`, guests fall back to it after 10 s by themselves. Also check that the service is reachable (`/healthz` prints `ok`) and the room code is typed correctly.
+The direct link may be blocked. Switch the room to **Hosted** (or set the service's `CONNECTION_MODE` to `hosted`): everything then goes through the service. In `auto`, guests fall back to it after 6 s by themselves. Also check that the service is reachable (`/healthz` prints `ok`) and the room code is typed correctly.
 
 ## Peered fails on some mobile networks
 

@@ -33,7 +33,7 @@ Each snapshot carries a `turnSeq`; a guest's move carries the one it saw. A re-s
 
 | Mode | Behaviour |
 | --- | --- |
-| `auto` | Try a direct link; after 4 s (`createGuestConnector(cfg, clock, { directTimeoutMs })`, `DEFAULT_DIRECT_TIMEOUT_MS`) also start the relay; the first link to open wins. The timer lives in `connectWithFallback` (`src/net.ts`). |
+| `auto` | Try a direct link; after 6 s (`createGuestConnector(cfg, clock, { directTimeoutMs })`, `DEFAULT_DIRECT_TIMEOUT_MS`) also start the relay; the first link to open wins. The timer lives in `connectWithFallback` (`src/net.ts`). |
 | `peered` | Direct links only. |
 | `hosted` | Relay only. |
 
@@ -49,8 +49,8 @@ The first host to register a code gets a random **host secret** from the service
 
 ### Staying connected
 
-- A guest's direct dial (`src/transports/peer-connect.ts`) retries `peer-unavailable` (the host's PeerJS id is not registered yet, e.g. right after the host reconnected) twice, after 500 ms and 1000 ms, as long as that fits in its 10 s connect deadline; any other PeerJS error or a closed data connection fails the dial at once, and `auto` then uses the relay.
-- The host reports each connected guest's link in `SeatInfo.transport` (`'direct' | 'relay'`, from the kind of the channel the seat is attached to); it changes when the guest reconnects over the other link and is unset while the seat is offline.
+- A guest's direct dial (`src/transports/peer-connect.ts`) makes one attempt with a 10 s deadline. Any PeerJS error, data-connection error or close fails it at once. The rejection's `cause` (a PeerJS error type such as `peer-unavailable`, or `conn-error`, `conn-close`, `timeout`) is passed to `onDirectFailed`, and `auto` then uses the relay. The bundled PeerServer queues offers to an id that is not registered yet, so `peer-unavailable` arrives only after its 5 s expiry.
+- The host reports each connected guest's link in `SeatInfo.transport` (`'direct' | 'relay'`, from the kind of the channel the seat is attached to); it changes when the guest reconnects over the other link and is unset while the seat is offline. A reconnect during a match sends a fresh update to every player.
 - A guest waits up to 10 s for the host's welcome, then gives up on that attempt.
 - After the first welcome, a dropped guest reconnects automatically with backoff (1 s, 2 s, 5 s, then every 10 s) and reclaims its seat with its token.
 - The host's relay socket is its room registration in every mode. If it drops, the service keeps the room **reserved** for 3 minutes (`HOST_GRACE_MS`): `/api/rooms/:code` answers `{ mode, hostOnline: false }`, connected relay guests get `host-away` and are disconnected, and new guest joins get `host_away`. Guests treat that as a normal drop and keep retrying. The host's relay transport reconnects with backoff (0, 1, 2, 5, then every 10 s) using its secret and reports `onStatus('reconnecting' | 'online')`. If the reservation ended and someone else took the code, it calls `onError(Error('room_taken'))` and stops.

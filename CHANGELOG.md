@@ -4,9 +4,9 @@
 
 Better direct connections.
 
-- Guests retry a direct dial that fails with `peer-unavailable` (host's PeerJS id not registered yet) twice, after 500 ms and 1000 ms, before falling back; other direct errors still fall back at once.
-- `auto` starts the relay after 4 s without a direct link (was 10 s). New `DEFAULT_DIRECT_TIMEOUT_MS` and `createGuestConnector(cfg, clock, { directTimeoutMs })` option.
-- `SeatInfo.transport?: 'direct' | 'relay'` tells the host (and every player's snapshot) which link each connected guest uses.
+- Every direct-connect failure falls back to the relay at once in `auto`; no retry. It is reported through `onDirectFailed(cause)` on `createGuestConnector` / `connectWithFallback`.
+- `auto` starts the relay after 6 s without a direct link (was 10 s): a phone-to-phone link over cellular (PeerJS /id fetch, PeerServer WebSocket, STUN, two signalling round trips, ICE/DTLS) takes about 3-6 s. New `DEFAULT_DIRECT_TIMEOUT_MS` and `createGuestConnector(cfg, clock, { directTimeoutMs, onDirectFailed })` options.
+- `SeatInfo.transport?: 'direct' | 'relay'` tells the host (and every player's snapshot) which link each connected guest uses. When a guest reconnects during a match, every player gets a fresh update, so the `connected` and `transport` values in every snapshot are current.
 
 ## 0.1.0 - unreleased
 

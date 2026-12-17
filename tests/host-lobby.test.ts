@@ -295,3 +295,43 @@ test('memory channels leave seat transport unset', async () => {
   await join();
   assert.equal('transport' in host.lobby().seats[1]!, false);
 });
+
+test('a guest reconnecting during a match sends a fresh update to every player', async () => {
+  const net = createMemoryNetwork();
+  const inner = net.host('ABC234');
+  let kind: 'direct' | 'relay' = 'direct';
+  const transport = {
+    onChannel: (cb: (ch: Channel) => void) => inner.onChannel((ch) => cb({ ...ch, kind })),
+    close: () => inner.close(),
+  };
+  const game = { ...ticTacToe, maxPlayers: 3 };
+  const host = createHostSession({
+    game, roomCode: 'ABC234', hostName: 'Host', transport,
+    store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1,
+  });
+  const join = async (name: string, token?: string) => {
+    const ch = await net.guest().connect('ABC234');
+    const got: any[] = [];
+    ch.onMessage((m) => got.push(m));
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name, ...(token ? { token } : {}) });
+    await flush();
+    return { ch, got };
+  };
+  const a = await join('Ana');
+  const b = await join('Bo');
+  host.start();
+  await flush();
+  const hostSnaps: any[] = [];
+  host.on('update', (s) => hostSnaps.push(s));
+  net.drop(a.ch.peerId);
+  await flush();
+  kind = 'relay';
+  b.got.length = 0;
+  hostSnaps.length = 0;
+  await join('Ana', a.got[0].token);
+  const bUpdate = b.got.filter((m) => m.t === 'update').at(-1);
+  assert.ok(bUpdate, 'other guest got an update');
+  assert.equal(bUpdate.snapshot.seats[1].transport, 'relay');
+  assert.equal(bUpdate.snapshot.seats[1].connected, true);
+  assert.equal(hostSnaps.at(-1)?.seats[1].transport, 'relay');
+});

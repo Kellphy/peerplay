@@ -51,12 +51,12 @@ test('auto falls back to relay after the direct timeout and closes a late direct
   assert.equal(closed, true);
 });
 
-test('auto starts the relay after DEFAULT_DIRECT_TIMEOUT_MS (4000 ms) by default', async () => {
-  assert.equal(DEFAULT_DIRECT_TIMEOUT_MS, 4000);
+test('auto starts the relay after DEFAULT_DIRECT_TIMEOUT_MS (6000 ms) by default', async () => {
+  assert.equal(DEFAULT_DIRECT_TIMEOUT_MS, 6000);
   const clock = createFakeClock();
   let relayCalls = 0;
   const p = connectWithFallback({ mode: 'auto', clock, direct: () => new Promise(() => {}), relay: async () => { relayCalls++; return fakeChannel('relay'); } });
-  clock.advance(3999);
+  clock.advance(5999);
   assert.equal(relayCalls, 0);
   clock.advance(1);
   assert.equal(relayCalls, 1);
@@ -131,4 +131,20 @@ test('auto: a direct channel resolving after the relay already rejected is close
   await flush();
   assert.equal(closed, 1);
   assert.equal(relayCalls, 1);
+});
+
+test('onDirectFailed reports the direct failure cause (auto and peered)', async () => {
+  const clock = createFakeClock();
+  const causes: string[] = [];
+  const relay = fakeChannel('relay');
+  const fail = () => Promise.reject(new Error('failed', { cause: 'peer-unavailable' }));
+  assert.equal(await connectWithFallback({ mode: 'auto', clock, direct: fail, relay: async () => relay, onDirectFailed: (c) => causes.push(c) }), relay);
+  await assert.rejects(connectWithFallback({ mode: 'peered', clock, direct: () => Promise.reject(new Error('timeout')), relay: async () => relay, onDirectFailed: (c) => causes.push(c) }), { message: 'failed' });
+  assert.deepEqual(causes, ['peer-unavailable', 'timeout']);
+});
+
+test('a throwing onDirectFailed does not break the fallback', async () => {
+  const clock = createFakeClock();
+  const relay = fakeChannel('relay');
+  assert.equal(await connectWithFallback({ mode: 'auto', clock, direct: () => Promise.reject(new Error('x')), relay: async () => relay, onDirectFailed: () => { throw new Error('boom'); } }), relay);
 });
