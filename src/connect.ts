@@ -2,6 +2,7 @@ import { connectWithFallback, mergeHostTransports } from './net.ts';
 import type { ConnectionMode } from './protocol.ts';
 import { effectiveMode, peerTokenFor } from './relay-protocol.ts';
 import type { Rng } from './rng.ts';
+import { parseServerMode } from './server-info.ts';
 import { generateRoomCode } from './roomcode.ts';
 import type { GuestConnector, HostTransport } from './transport.ts';
 import { createPeerConnector, createPeerHost } from './transports/peerjs.ts';
@@ -74,9 +75,7 @@ export async function fetchServerMode(cfg: NetConfig): Promise<ConnectionMode> {
   try {
     const res = await fetch(`${cfg.baseUrl}/api/config`);
     if (res.status !== 200) throw new Error('failed');
-    const body = (await res.json()) as { mode: ConnectionMode };
-    if (body.mode !== 'auto' && body.mode !== 'peered' && body.mode !== 'hosted') throw new Error('failed');
-    return body.mode;
+    return parseServerMode(await res.json());
   } catch {
     throw new Error('failed');
   }

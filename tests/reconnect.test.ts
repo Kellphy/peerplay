@@ -52,3 +52,17 @@ test('stop prevents further attempts', () => {
   clock.advance(100_000);
   assert.equal(calls(), 0);
 });
+
+test('an attempt that throws does not block the next trigger', () => {
+  const clock = createFakeClock();
+  let calls = 0;
+  const s = createReconnectScheduler({
+    delays, clock,
+    attempt: () => { calls++; if (calls === 1) throw new Error('sync boom'); },
+  });
+  s.trigger();
+  assert.throws(() => clock.advance(0), { message: 'sync boom' });
+  s.trigger();
+  clock.advance(1000);
+  assert.equal(calls, 2);
+});

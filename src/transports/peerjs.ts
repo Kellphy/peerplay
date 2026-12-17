@@ -99,6 +99,7 @@ export function createPeerHost(
           peer.reconnect();
         } catch (e) {
           onError?.(e);
+          scheduler.trigger();
         }
       },
     });

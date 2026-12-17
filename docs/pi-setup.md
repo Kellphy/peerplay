@@ -96,7 +96,7 @@ Then `docker compose restart cloudflared`.
 
 ## 4. If port 8080 is already in use
 
-The compose file publishes `127.0.0.1:8080:8080`. If something else on the Pi already uses port 8080, `docker compose up` fails with `address already in use` / `bind: ... only one usage of each socket address`. Find the owner:
+The compose file publishes `127.0.0.1:8080:8080`. If something else on the Pi already uses port 8080, `docker compose up` fails with `Bind for 127.0.0.1:8080 failed: port is already allocated` (another container) or `bind: address already in use` (another process). Find the owner:
 
 ```sh
 sudo ss -ltnp | grep 8080

@@ -4,8 +4,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { createRequire } from 'node:module';
 import { createApp } from '../../server/src/app.ts';
+import { WsClient } from '../../server/src/ws-client.ts';
 import type { ConnectionMode } from '../../src/protocol.ts';
 
 type App = ReturnType<typeof createApp>;
@@ -369,8 +369,7 @@ test('upgrade to an unknown path is refused', async () => {
 
 test('relay terminates a socket that stops answering pings', async () => {
   const s = await start('auto', undefined, 50);
-  const WS = createRequire(new URL('../../server/package.json', import.meta.url))('ws');
-  const raw = new WS(s.ws, { autoPong: false });
+  const raw = new WsClient(s.ws, { autoPong: false });
   const closed = new Promise<void>((res) => raw.on('close', () => res()));
   await new Promise<void>((res) => raw.on('open', () => res()));
   await Promise.race([closed, new Promise((_, rej) => setTimeout(() => rej(new Error('not terminated')), 3000))]);
