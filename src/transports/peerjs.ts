@@ -1,12 +1,14 @@
 import { Peer, PeerErrorType } from 'peerjs';
 import type { DataConnection, PeerOptions } from 'peerjs';
+import { createReconnectScheduler } from '../reconnect.ts';
+import { systemClock } from '../transport.ts';
 import type { Channel, GuestConnector, HostTransport } from '../transport.ts';
 import type { NetConfig } from './relay.ts';
 
 export const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }];
 
 const CONNECT_TIMEOUT_MS = 10_000;
-const RECONNECT_BACKOFF_MS = [1000, 2000, 5000, 10_000];
+const RECONNECT_BACKOFF_MS = [0, 1000, 2000, 5000, 10_000];
 
 function peerOptions(cfg: NetConfig): PeerOptions {
   const u = new URL(cfg.baseUrl);
@@ -83,26 +85,18 @@ export function createPeerHost(cfg: NetConfig, roomCode: string, onError?: (err:
     const cbs = new Set<(ch: Channel) => void>();
     let opened = false;
     let closed = false;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let attempt = 0;
-
-    const tryReconnect = () => {
-      retryTimer = null;
-      if (closed || peer.destroyed || !peer.disconnected) return;
-      try {
-        peer.reconnect();
-      } catch (e) {
-        onError?.(e);
-      }
-      scheduleRetry();
-    };
-    const scheduleRetry = () => {
-      if (closed || retryTimer) return;
-      const delay = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
-      attempt++;
-      retryTimer = setTimeout(tryReconnect, delay);
-    };
-
+    const scheduler = createReconnectScheduler({
+      delays: RECONNECT_BACKOFF_MS,
+      clock: systemClock,
+      attempt: () => {
+        if (closed || peer.destroyed || !peer.disconnected) return;
+        try {
+          peer.reconnect();
+        } catch (e) {
+          onError?.(e);
+        }
+      },
+    });
     const transport: HostTransport = {
       onChannel(cb) {
         cbs.add(cb);
@@ -110,22 +104,19 @@ export function createPeerHost(cfg: NetConfig, roomCode: string, onError?: (err:
       },
       close() {
         closed = true;
-        if (retryTimer) clearTimeout(retryTimer);
-        retryTimer = null;
+        scheduler.stop();
         peer.destroy();
       },
     };
     peer.on('open', () => {
-      if (retryTimer) clearTimeout(retryTimer);
-      retryTimer = null;
-      attempt = 0;
+      scheduler.reset();
       if (opened) return;
       opened = true;
       resolve(transport);
     });
     peer.on('disconnected', () => {
       if (!opened || closed || peer.destroyed) return;
-      tryReconnect();
+      scheduler.trigger();
     });
     peer.on('error', (err) => {
       if (!opened) {
@@ -134,7 +125,7 @@ export function createPeerHost(cfg: NetConfig, roomCode: string, onError?: (err:
         return;
       }
       onError?.(err);
-      if (!closed && !peer.destroyed && peer.disconnected) scheduleRetry();
+      if (!closed && !peer.destroyed && peer.disconnected) scheduler.trigger();
     });
     peer.on('connection', (conn) => {
       const timer = setTimeout(() => conn.close(), CONNECT_TIMEOUT_MS);
