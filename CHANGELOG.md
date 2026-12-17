@@ -26,3 +26,4 @@ First version.
 - `game.view` receives the match result as an optional 4th argument, so games can reveal hidden information when a match ends, including by resign.
 
 - `isPerPlayer(field)` is exported, so apps can tell per-player option fields apart without repeating the rule.
+- `visibleWhen` conditions `{ key, someIn }` and `{ key, everyIn }` also look inside per-player values, so a field can show when any (or every) player picked a value; `{ key, in }` is unchanged.

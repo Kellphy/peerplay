@@ -4,6 +4,10 @@ export type OptionValue = string | number | boolean | null;
 
 export type Condition =
   | { key: string; in: OptionValue[] }
+  /** True when the value, or any player's value of a per-player field, is in the list. */
+  | { key: string; someIn: OptionValue[] }
+  /** True when the value, or every player's value of a per-player field (at least one), is in the list. */
+  | { key: string; everyIn: OptionValue[] }
   | { all: Condition[] }
   | { any: Condition[] };
 
@@ -28,8 +32,14 @@ function holds(cond: Condition, values: OptionValues): boolean {
   if ('all' in cond) return cond.all.every((c) => holds(c, values));
   if ('any' in cond) return cond.any.some((c) => holds(c, values));
   const v = values[cond.key];
+  if (v === undefined) return false;
+  if ('someIn' in cond) return (isRecord(v) ? Object.values(v) : [v]).some((x) => cond.someIn.includes(x));
+  if ('everyIn' in cond) {
+    const xs = isRecord(v) ? Object.values(v) : [v];
+    return xs.length > 0 && xs.every((x) => cond.everyIn.includes(x));
+  }
   if (isRecord(v)) return false;
-  return v !== undefined && cond.in.includes(v);
+  return cond.in.includes(v);
 }
 
 export function isVisible(field: OptionField, values: OptionValues): boolean {

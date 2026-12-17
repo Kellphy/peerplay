@@ -106,3 +106,34 @@ test('isPerPlayer is exported and only true for perPlayer choice/number fields',
   assert.equal(isPerPlayer({ kind: 'number', key: 'n', label: 'N', min: 0, max: 1, step: 1, default: 0, perPlayer: true }), true);
   assert.equal(isPerPlayer({ kind: 'toggle', key: 't', label: 'T', default: false, perPlayer: true } as unknown as OptionField), false);
 });
+
+test('visibleWhen someIn and everyIn look inside per-player values', () => {
+  const lang = { lang: { p0: 'en', p1: 'ro' } } as OptionValues;
+  const f = (visibleWhen: OptionField['visibleWhen']): OptionField =>
+    ({ kind: 'toggle', key: 'x', label: 'X', default: false, visibleWhen });
+  assert.equal(isVisible(f({ key: 'lang', in: ['ro'] }), lang), false);
+  assert.equal(isVisible(f({ key: 'lang', someIn: ['ro'] }), lang), true);
+  assert.equal(isVisible(f({ key: 'lang', someIn: ['de'] }), lang), false);
+  assert.equal(isVisible(f({ key: 'lang', everyIn: ['ro'] }), lang), false);
+  assert.equal(isVisible(f({ key: 'lang', everyIn: ['ro', 'en'] }), lang), true);
+  assert.equal(isVisible(f({ key: 'lang', everyIn: ['ro'] }), { lang: {} }), false);
+  assert.equal(isVisible(f({ key: 'mode', someIn: ['b'] }), { mode: 'b' }), true);
+  assert.equal(isVisible(f({ key: 'mode', everyIn: ['b'] }), { mode: 'a' }), false);
+  assert.equal(isVisible(f({ key: 'missing', someIn: ['b'] }), {}), false);
+  assert.equal(isVisible(f({ key: 'missing', everyIn: ['b'] }), {}), false);
+  const both = { mode: 'b', ...lang };
+  assert.equal(isVisible(f({ all: [{ key: 'mode', in: ['b'] }, { key: 'lang', someIn: ['ro'] }] }), both), true);
+  assert.equal(isVisible(f({ all: [{ key: 'mode', in: ['a'] }, { key: 'lang', someIn: ['ro'] }] }), both), false);
+  assert.equal(isVisible(f({ any: [{ key: 'mode', in: ['a'] }, { key: 'lang', everyIn: ['en'] }] }), both), false);
+  assert.equal(isVisible(f({ any: [{ key: 'mode', in: ['a'] }, { all: [{ key: 'lang', someIn: ['en'] }] }] }), both), true);
+});
+
+test('validateOptions skips a field hidden by a per-player condition', () => {
+  const s: OptionSchema = [
+    { kind: 'choice', key: 'lang', label: 'L', choices: [{ value: 'en', label: 'EN' }, { value: 'ro', label: 'RO' }], default: 'en', perPlayer: true },
+    { kind: 'number', key: 'dia', label: 'D', min: 0, max: 2, step: 1, default: 0, visibleWhen: { key: 'lang', someIn: ['ro'] } },
+  ];
+  assert.equal(validateOptions(s, { dia: 9 }, players).ok, true);
+  const r = validateOptions(s, { lang: { p1: 'ro' }, dia: 9 }, players);
+  assert.equal(r.ok, false);
+});

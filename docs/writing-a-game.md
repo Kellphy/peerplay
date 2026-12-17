@@ -28,7 +28,7 @@ options: [
 ],
 ```
 
-Options are a schema the host's lobby fills in. Field kinds are `choice`, `number` and `toggle`; `choice` and `number` can be `perPlayer`, and any field can be hidden with `visibleWhen`. Here `null` (with `offLabel`) means "no timer". The host calls `setOptions` before `start`; values are validated against the schema.
+Options are a schema the host's lobby fills in. Field kinds are `choice`, `number` and `toggle`; `choice` and `number` can be `perPlayer`, and any field can be hidden with `visibleWhen`. A condition is `{ key, in }` (a plain value is in the list; never true for a per-player field), `{ key, someIn }` (the value, or any player's value, is in the list), `{ key, everyIn }` (the value, or every player's value, is in the list), or `{ all: [...] }` / `{ any: [...] }` of conditions. Hidden fields are not validated. Here `null` (with `offLabel`) means "no timer". The host calls `setOptions` before `start`; values are validated against the schema.
 
 ## 3. Setup
 
