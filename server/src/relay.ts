@@ -30,11 +30,28 @@ function send(ws: WebSocket, frame: unknown): void {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame));
 }
 
-export function createRelay(serverMode: ConnectionMode): Relay {
+export function createRelay(serverMode: ConnectionMode, heartbeatMs = 30_000): Relay {
+  // maxPayload is deliberately above MAX_FRAME_BYTES: ws closes a socket (1009)
+  // on an oversized frame, but the contract is to drop it and keep the socket,
+  // so the size check happens in the message handler. 1 MiB is only a hard guard.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
   const rooms = new Map<string, Room>();
+  const alive = new WeakSet<WebSocket>();
+  const heartbeat = setInterval(() => {
+    for (const c of wss.clients) {
+      if (!alive.has(c)) {
+        c.terminate();
+        continue;
+      }
+      alive.delete(c);
+      c.ping();
+    }
+  }, heartbeatMs);
+  heartbeat.unref();
 
   wss.on('connection', (ws) => {
+    alive.add(ws);
+    ws.on('pong', () => alive.add(ws));
     let joined = false;
     const joinTimer = setTimeout(() => { if (!joined) ws.close(); }, JOIN_TIMEOUT_MS);
     let onClose: (() => void) | null = null;
@@ -126,6 +143,7 @@ export function createRelay(serverMode: ConnectionMode): Relay {
       return room ? effectiveMode(serverMode, room.hostMode) : null;
     },
     close() {
+      clearInterval(heartbeat);
       for (const c of wss.clients) c.terminate();
       wss.close();
     },

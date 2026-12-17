@@ -4,15 +4,16 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { createApp } from '../server/src/app.ts';
-import type { ConnectionMode } from '../src/protocol.ts';
+import { createRequire } from 'node:module';
+import { createApp } from '../../server/src/app.ts';
+import type { ConnectionMode } from '../../src/protocol.ts';
 
 type App = ReturnType<typeof createApp>;
 const apps: App[] = [];
 const sockets: WebSocket[] = [];
 
-async function start(mode: ConnectionMode, staticDir?: string) {
-  const app = createApp({ mode, staticDir });
+async function start(mode: ConnectionMode, staticDir?: string, heartbeatMs?: number) {
+  const app = createApp({ mode, staticDir, heartbeatMs });
   apps.push(app);
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
   const port = (app.server.address() as AddressInfo).port;
@@ -236,6 +237,68 @@ test('static files, SPA fallback and assetlinks', async () => {
     assert.equal(a.status, 200);
     assert.match(a.headers.get('content-type') ?? '', /application\/json/);
     assert.equal(await a.text(), '[]');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('multi-byte frame over 64 KiB (UTF-8 bytes) is dropped; socket stays usable', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  await h.next();
+  const g = await guest(s.ws);
+  await g.next();
+  await h.next();
+  g.send({ t: 'data', data: 'é'.repeat(35000) });
+  g.send({ t: 'data', data: 'ok' });
+  assert.deepEqual(await h.next(), { t: 'from', clientId: 'g1', data: 'ok' });
+  assert.equal(g.closed, false);
+});
+
+test('PeerServer websocket via the upgrade router sends OPEN', async () => {
+  const s = await start('auto');
+  const c = new Client(`${s.ws.replace('/relay', '')}/peerjs/peerjs?key=peerjs&id=abc123&token=tok`);
+  assert.deepEqual(await c.next(), { type: 'OPEN' });
+});
+
+test('PeerServer websocket with a bad key gets its error payload', async () => {
+  const s = await start('auto');
+  const c = new Client(`${s.ws.replace('/relay', '')}/peerjs/peerjs?key=wrong&id=abc123&token=tok`);
+  const m = await c.next();
+  assert.equal(m.type, 'ERROR');
+  assert.equal(typeof m.payload.msg, 'string');
+  await c.waitClosed();
+});
+
+test('upgrade to an unknown path is refused', async () => {
+  const s = await start('auto');
+  for (const path of ['/nope', '/peerjs/other']) {
+    const c = new Client(`${s.ws.replace('/relay', '')}${path}`);
+    c.ws.onerror = () => {};
+    await c.waitClosed();
+    assert.equal(c.msgs.length, 0);
+  }
+});
+
+test('relay terminates a socket that stops answering pings', async () => {
+  const s = await start('auto', undefined, 50);
+  const WS = createRequire(new URL('../../server/package.json', import.meta.url))('ws');
+  const raw = new WS(s.ws, { autoPong: false });
+  const closed = new Promise<void>((res) => raw.on('close', () => res()));
+  await new Promise<void>((res) => raw.on('open', () => res()));
+  await Promise.race([closed, new Promise((_, rej) => setTimeout(() => rej(new Error('not terminated')), 3000))]);
+});
+
+test('dotfiles outside .well-known are not served', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'peerplay-static-'));
+  try {
+    writeFileSync(join(dir, 'index.html'), '<h1>spa</h1>');
+    writeFileSync(join(dir, '.env'), 'SECRET=1');
+    mkdirSync(join(dir, '.well-known'));
+    writeFileSync(join(dir, '.well-known', 'assetlinks.json'), '[]');
+    const s = await start('auto', dir);
+    assert.equal((await fetch(`${s.http}/.env`)).status, 404);
+    assert.equal((await fetch(`${s.http}/.well-known/assetlinks.json`)).status, 200);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

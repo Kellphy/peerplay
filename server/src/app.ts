@@ -6,13 +6,13 @@ import { WebSocketServer } from 'ws';
 import { createRelay } from './relay.ts';
 import type { ConnectionMode } from '../../src/protocol.ts';
 
-export function createApp(cfg: { mode: ConnectionMode; staticDir?: string }): {
+export function createApp(cfg: { mode: ConnectionMode; staticDir?: string; heartbeatMs?: number }): {
   server: http.Server;
   close(): Promise<void>;
 } {
   const app = express();
   const server = http.createServer(app);
-  const relay = createRelay(cfg.mode);
+  const relay = createRelay(cfg.mode, cfg.heartbeatMs);
 
   // PeerServer gets a manual (noServer) socket server so its listener never
   // sees, and never aborts, upgrades for other paths such as /relay.
@@ -35,7 +35,7 @@ export function createApp(cfg: { mode: ConnectionMode; staticDir?: string }): {
     socket.on('error', () => {});
     if (pathname === '/relay') {
       relay.wss.handleUpgrade(req, socket, head, (ws) => relay.wss.emit('connection', ws, req));
-    } else if (pathname.startsWith('/peerjs/') && peerSockets[0]) {
+    } else if (pathname === '/peerjs/peerjs' && peerSockets[0]) {
       const wss = peerSockets[0];
       wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
     } else {
@@ -58,7 +58,8 @@ export function createApp(cfg: { mode: ConnectionMode; staticDir?: string }): {
 
   if (cfg.staticDir) {
     const dir = cfg.staticDir;
-    app.use(express.static(dir, { dotfiles: 'allow' }));
+    app.use('/.well-known', express.static(join(dir, '.well-known'), { dotfiles: 'allow' }));
+    app.use(express.static(dir));
     app.get('/j/:code', (_req, res) => { res.sendFile('index.html', { root: dir }); });
   }
 
