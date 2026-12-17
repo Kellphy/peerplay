@@ -1,0 +1,14 @@
+services:
+  peerplay:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    environment:
+      CONNECTION_MODE: auto
+      PORT: "8080"
+      STATIC_DIR: /srv/web
+    volumes:
+      - ./web:/srv/web:ro
+    ports:
+      - "127.0.0.1:8080:8080"
