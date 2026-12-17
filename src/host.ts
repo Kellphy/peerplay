@@ -23,6 +23,7 @@ export interface HostConfig<S> {
   options?: OptionValues;
   seed?: number;
   makeToken?: () => string;
+  onError?: (err: unknown) => void;
 }
 
 export interface HostSession {
@@ -50,6 +51,7 @@ interface Seat {
 }
 
 const HOST_ID: PlayerId = 'p0';
+export const MAX_SEATS = 6;
 
 export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
   const { game } = cfg;
@@ -101,25 +103,36 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
   const eventsFor = (events: GameEvent[], id: PlayerId) =>
     events.filter((e) => e.to === undefined || e.to.includes(id));
 
+  function guard(fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      try { cfg.onError?.(err); } catch { /* ignored */ }
+    }
+  }
+
   function send(ch: Channel, msg: HostMessage): void {
-    ch.send(msg);
+    guard(() => ch.send(msg));
   }
 
   function broadcastLobby(): void {
     const l = lobby();
     for (const s of seats) if (s.channel && s.connected) send(s.channel, { t: 'lobby', lobby: l });
-    for (const cb of [...lobbyCbs]) cb(l);
+    for (const cb of [...lobbyCbs]) guard(() => cb(l));
   }
 
   function broadcastUpdate(events: GameEvent[]): void {
     if (!match) return;
     for (const s of seats) {
-      if (s.id === HOST_ID || !s.channel || !s.connected) continue;
-      send(s.channel, { t: 'update', snapshot: snapshotFor(s.id)!, events: eventsFor(events, s.id) });
+      const ch = s.channel;
+      if (s.id === HOST_ID || !ch || !s.connected) continue;
+      guard(() => send(ch, { t: 'update', snapshot: snapshotFor(s.id)!, events: eventsFor(events, s.id) }));
     }
-    const snap = snapshotFor(HOST_ID)!;
-    const own = eventsFor(events, HOST_ID);
-    for (const cb of [...updateCbs]) cb(snap, own);
+    guard(() => {
+      const snap = snapshotFor(HOST_ID)!;
+      const own = eventsFor(events, HOST_ID);
+      for (const cb of [...updateCbs]) guard(() => cb(snap, own));
+    });
   }
 
   function refuse(ch: Channel, reason: Extract<HostMessage, { t: 'refused' }>['reason']): void {
@@ -133,10 +146,10 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
       return refuse(ch, 'version_mismatch');
     }
     if (match) return refuse(ch, 'match_started');
-    if (seats.length >= game.maxPlayers) return refuse(ch, 'room_full');
+    if (seats.length >= Math.min(game.maxPlayers, MAX_SEATS)) return refuse(ch, 'room_full');
     let n = 1;
     while (seats.some((s) => s.id === `p${n}`)) n++;
-    const seat: Seat = { id: `p${n}`, name: m.name.trim(), token: makeToken(), channel: ch, connected: true };
+    const seat: Seat = { id: `p${n}`, name: m.name.trim().slice(0, 32), token: makeToken(), channel: ch, connected: true };
     seats.push(seat);
     seats.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
     pending.delete(ch);
@@ -166,7 +179,7 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
             send(s.channel, { t: 'presence', from: seat.id, data: m.data });
           }
         }
-        for (const cb of [...presenceCbs]) cb(seat.id, m.data);
+        for (const cb of [...presenceCbs]) guard(() => cb(seat.id, m.data));
         return;
       case 'move': {
         const rejected = applyFrom(seat.id, m.name, m.args, m.turnSeq);
@@ -178,7 +191,13 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
 
   function applyFrom(player: PlayerId, name: string, args: unknown, turnSeq: number): Rejection | null {
     if (!match) return { code: 'not_started' };
-    const out = applyMove(game, match, player, { name, args, turnSeq }, cfg.clock.now());
+    let out: ReturnType<typeof applyMove<S>>;
+    try {
+      out = applyMove(game, match, player, { name, args, turnSeq }, cfg.clock.now());
+    } catch (err) {
+      guard(() => { throw err; });
+      return { code: 'invalid_move' };
+    }
     if ('rejected' in out) return out.rejected;
     match = out.match;
     broadcastUpdate(out.events);
@@ -219,6 +238,7 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
     roomCode: cfg.roomCode,
     lobby,
     setOptions(values) {
+      if (closed) return { ok: false, errors: ['closed'] };
       if (match) return { ok: false, errors: ['already_started'] };
       const v = validateOptions(game.options, values, seatIds());
       if (!v.ok) return v;
@@ -227,6 +247,7 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
       return { ok: true };
     },
     start() {
+      if (closed) return { ok: false, reason: 'already_started' };
       if (match) return { ok: false, reason: 'already_started' };
       if (seats.length < game.minPlayers) return { ok: false, reason: 'not_enough_players' };
       const v = validateOptions(game.options, optionValues, seatIds());
@@ -241,6 +262,7 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
       return { ok: true };
     },
     move(name, args) {
+      if (closed) return { code: 'closed' };
       if (!match) return { code: 'not_started' };
       return applyFrom(HOST_ID, name, args, match.turnSeq);
     },

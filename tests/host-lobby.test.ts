@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemoryNetwork, createFakeClock, createMemoryStore, flush } from '../src/testing.ts';
-import { createHostSession } from '../src/host.ts';
+import { createHostSession, MAX_SEATS } from '../src/host.ts';
+import type { GameDefinition } from '../src/types.ts';
 import { PROTOCOL_VERSION } from '../src/protocol.ts';
 import { ticTacToe } from '../examples/tic-tac-toe.ts';
 import type { Channel } from '../src/transport.ts';
@@ -134,3 +135,125 @@ test('pre-start leave frees seat; post-start leave keeps it disconnected', async
   assert.deepEqual(host.lobby().seats.map((s) => s.connected), [true, false]);
 });
 
+
+function pickGame(throwOn: number): GameDefinition<{ n: number }> {
+  return {
+    id: 'pick', version: 1, minPlayers: 2, maxPlayers: 2, options: [],
+    setup: () => ({ n: 0 }),
+    moves: {
+      bump: (s, args) => {
+        if ((args as { v: number }).v === throwOn) throw new Error('boom');
+        return { state: { n: s.n + 1 } };
+      },
+    },
+    view: (s) => s,
+    currentPlayers: () => ['p0', 'p1'],
+    result: () => null,
+  };
+}
+
+function setupWith(game: GameDefinition<any>, extra: Record<string, unknown> = {}) {
+  const net = createMemoryNetwork();
+  const host = createHostSession({
+    game, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1, ...extra,
+  });
+  async function join(name = 'G') {
+    const ch = await net.guest().connect('ABC234');
+    const got: any[] = [];
+    ch.onMessage((m) => got.push(m));
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: game.id, gameVersion: 1, name });
+    await flush();
+    return { ch, got };
+  }
+  return { host, join };
+}
+
+test('throwing move handler is rejected as invalid_move, match unchanged', async () => {
+  const errors: unknown[] = [];
+  const { host, join } = setupWith(pickGame(13), { onError: (e: unknown) => errors.push(e) });
+  const a = await join();
+  host.start();
+  a.ch.send({ t: 'move', name: 'bump', args: { v: 13 }, turnSeq: 0 });
+  await flush();
+  assert.deepEqual(a.got.at(-1), { t: 'rejected', code: 'invalid_move' });
+  assert.deepEqual(host.move('bump', { v: 13 }), { code: 'invalid_move' });
+  assert.equal(host.matchState()!.turnSeq, 0);
+  assert.equal(errors.length, 2);
+  assert.equal(host.move('bump', { v: 1 }), null);
+  assert.equal(host.matchState()!.turnSeq, 1);
+});
+
+test('throwing update callback does not starve guests', async () => {
+  const { host, join } = setupWith(pickGame(-1));
+  const a = await join();
+  host.on('update', () => { throw new Error('cb'); });
+  host.start();
+  await flush();
+  assert.equal(a.got.at(-1).t, 'update');
+  assert.equal(host.move('bump', { v: 1 }), null);
+  await flush();
+  assert.equal(a.got.at(-1).snapshot.turnSeq, 1);
+});
+
+test('seats capped at 6 engine-wide', async () => {
+  const big = { ...pickGame(-1), maxPlayers: 8 };
+  const { host, join } = setupWith(big);
+  for (let i = 0; i < 5; i++) await join('G' + i);
+  assert.equal(host.lobby().seats.length, 6);
+  const x = await join('late');
+  assert.deepEqual(x.got[0], { t: 'refused', reason: 'room_full' });
+  assert.equal(MAX_SEATS, 6);
+});
+
+test('long names are capped at 32 chars', async () => {
+  const { host, join } = setup();
+  await join('  ' + 'x'.repeat(50));
+  assert.equal(host.lobby().seats[1]!.name.length, 32);
+});
+
+test('after close, start/move/setOptions do nothing', () => {
+  const { host } = setup();
+  host.close();
+  host.close();
+  assert.equal(host.start().ok, false);
+  assert.equal(host.move('place', { cell: 0 })!.code, 'closed');
+  assert.equal(host.setOptions({}).ok, false);
+});
+
+test('event to filter and hidden info', async () => {
+  const game: GameDefinition<{ secrets: Record<string, string> }> = {
+    id: 'sec', version: 1, minPlayers: 3, maxPlayers: 3, options: [],
+    setup: ({ players }) => ({ secrets: Object.fromEntries(players.map((p) => [p.id, 's-' + p.id])) }),
+    moves: { go: (s) => ({ state: s, events: [{ type: 'all' }, { type: 'only1', to: ['p1'] }] }) },
+    view: (s, viewer) => ({ mine: s.secrets[viewer] }),
+    currentPlayers: () => ['p0'],
+    result: () => null,
+  };
+  const { host, join } = setupWith(game);
+  const a = await join('A');
+  const b = await join('B');
+  const hostEvents: string[][] = [];
+  host.on('update', (_s, e) => hostEvents.push(e.map((x) => x.type)));
+  host.start();
+  await flush();
+  assert.deepEqual(a.got.at(-1).snapshot.view, { mine: 's-p1' });
+  assert.deepEqual(b.got.at(-1).snapshot.view, { mine: 's-p2' });
+  assert.ok(!JSON.stringify(a.got.at(-1)).includes('s-p2'));
+  host.move('go');
+  await flush();
+  assert.deepEqual(a.got.at(-1).events.map((e: any) => e.type), ['all', 'only1']);
+  assert.deepEqual(b.got.at(-1).events.map((e: any) => e.type), ['all']);
+  assert.deepEqual(hostEvents.at(-1), ['all']);
+});
+
+test('guest presence is relayed to other guests', async () => {
+  const game = { ...pickGame(-1), minPlayers: 3, maxPlayers: 3 };
+  const { join } = setupWith(game);
+  const a = await join('A');
+  const b = await join('B');
+  a.ch.send({ t: 'presence', data: 'hey' });
+  await flush();
+  assert.deepEqual(b.got.at(-1), { t: 'presence', from: 'p1', data: 'hey' });
+  assert.notEqual(a.got.at(-1).t, 'presence');
+});
