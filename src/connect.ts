@@ -56,7 +56,12 @@ export async function openHost(
   throw new Error('room_taken');
 }
 
-export function createGuestConnector(cfg: NetConfig, clock: Clock): GuestConnector {
+export interface GuestConnectorOptions {
+  /** Auto rooms: start the relay after this many ms without a direct link. Default 4000 (DEFAULT_DIRECT_TIMEOUT_MS). */
+  directTimeoutMs?: number;
+}
+
+export function createGuestConnector(cfg: NetConfig, clock: Clock, opts: GuestConnectorOptions = {}): GuestConnector {
   return {
     async connect(code) {
       const room = await fetchRoomInfo(cfg, code);
@@ -67,6 +72,7 @@ export function createGuestConnector(cfg: NetConfig, clock: Clock): GuestConnect
         mode: room.mode,
         direct: () => createPeerConnector(cfg).connect(code),
         relay: () => createRelayConnector(cfg, clock).connect(code),
+        directTimeoutMs: opts.directTimeoutMs,
         clock,
       });
     },

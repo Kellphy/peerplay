@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectWithFallback, mergeHostTransports } from '../src/net.ts';
+import { connectWithFallback, DEFAULT_DIRECT_TIMEOUT_MS, mergeHostTransports } from '../src/net.ts';
 import { createFakeClock, flush } from '../src/testing.ts';
 import type { Channel, HostTransport } from '../src/transport.ts';
 
@@ -49,6 +49,29 @@ test('auto falls back to relay after the direct timeout and closes a late direct
   resolveDirect(late);
   await flush();
   assert.equal(closed, true);
+});
+
+test('auto starts the relay after DEFAULT_DIRECT_TIMEOUT_MS (4000 ms) by default', async () => {
+  assert.equal(DEFAULT_DIRECT_TIMEOUT_MS, 4000);
+  const clock = createFakeClock();
+  let relayCalls = 0;
+  const p = connectWithFallback({ mode: 'auto', clock, direct: () => new Promise(() => {}), relay: async () => { relayCalls++; return fakeChannel('relay'); } });
+  clock.advance(3999);
+  assert.equal(relayCalls, 0);
+  clock.advance(1);
+  assert.equal(relayCalls, 1);
+  assert.equal((await p).kind, 'relay');
+});
+
+test('auto directTimeoutMs overrides the default', async () => {
+  const clock = createFakeClock();
+  let relayCalls = 0;
+  const p = connectWithFallback({ mode: 'auto', clock, directTimeoutMs: 7000, direct: () => new Promise(() => {}), relay: async () => { relayCalls++; return fakeChannel('relay'); } });
+  clock.advance(6999);
+  assert.equal(relayCalls, 0);
+  clock.advance(1);
+  assert.equal(relayCalls, 1);
+  await p;
 });
 
 test('auto with direct rejecting at once returns relay without waiting', async () => {
