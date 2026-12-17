@@ -27,8 +27,6 @@ export interface HostConfig<S> {
   makeToken?: () => string;
   /** Saved with the host record so the app can re-open the same relay room after a restart. */
   hostSecret?: string;
-  /** How often guests ping; defaults to 5000. Accepted so both sides share one config shape. */
-  heartbeatIntervalMs?: number;
   /** A seated guest silent this long is treated as disconnected; defaults to 15000. */
   heartbeatTimeoutMs?: number;
   onError?: (err: unknown) => void;
