@@ -54,6 +54,7 @@ The first host to register a code gets a random **host secret** from the service
 - The host's relay socket is its room registration in every mode. If it drops, the service keeps the room **reserved** for 3 minutes (`HOST_GRACE_MS`): `/api/rooms/:code` answers `{ mode, hostOnline: false }`, connected relay guests get `host-away` and are disconnected, and new guest joins get `host_away`. Guests treat that as a normal drop and keep retrying. The host's relay transport reconnects with backoff (0, 1, 2, 5, then every 10 s) using its secret and reports `onStatus('reconnecting' | 'online')`. If the reservation ended and someone else took the code, it calls `onError(Error('room_taken'))` and stops.
 - The host's PeerJS connection to the signalling server reconnects with backoff too.
 - A guest's first connect to a code the service does not know fails with `no_room` and does not retry (the code was mistyped or the room is gone).
+- **Liveness (heartbeat).** A closed tab or lost phone may never fire a transport `close` event, so the engine checks liveness itself on every transport. A welcomed guest sends `ping` every 5 s (`heartbeatIntervalMs`); the host answers `pong`. If the host hears nothing from a seated guest for 15 s (`heartbeatTimeoutMs`) it closes that channel and treats it as a disconnect (seat offline, timer paused, lobby update). If a guest hears nothing from the host for 15 s it closes the channel and reconnects as above. Any message counts as a sign of life. `createGuestSession` accepts both `heartbeatIntervalMs` and `heartbeatTimeoutMs`; `createHostSession` accepts only `heartbeatTimeoutMs` (guests set the ping rate). Defaults are 5 s and 15 s.
 - The host closes channels that do not send `hello` within 10 s, and keeps at most 16 of them waiting (the oldest is closed first).
 
 ## Disconnects, timer, persistence
@@ -78,3 +79,4 @@ The service relays frames between a room's host and guests. Frames over 64 KiB a
 | host `{ t: 'join', room, role: 'host', mode, secret? }` | Registers or re-opens a room; answered `{ t: 'joined', secret }` or `{ t: 'error', reason: 'room_taken' \| 'bad_code' }`. |
 | guest `{ t: 'join', room, role: 'guest', clientId }` | Answered `{ t: 'joined' }` or `error` with `no_room`, `relay_disabled`, `host_away` or `bad_code`. |
 | `{ t: 'host-away' }` | Sent to relay guests when the host's socket drops; the guest socket is then closed. |
+

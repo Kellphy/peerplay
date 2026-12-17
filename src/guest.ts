@@ -11,6 +11,10 @@ export interface GuestConfig {
   store: KeyValueStore;
   clock: Clock;
   retryDelaysMs?: number[];
+  /** Ping period while connected; defaults to 5000. */
+  heartbeatIntervalMs?: number;
+  /** The host is considered dead after this much silence; defaults to 15000. */
+  heartbeatTimeoutMs?: number;
 }
 
 export type GuestConnection = 'connecting' | 'peered' | 'hosted' | 'disconnected';
@@ -31,9 +35,13 @@ export interface GuestSession {
 const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 5000, 10000];
 const MAX_RETRY_DELAY_MS = 10000;
 const WELCOME_TIMEOUT_MS = 10000;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 5000;
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15000;
 
 export function createGuestSession(cfg: GuestConfig): GuestSession {
   const delays = cfg.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const pingMs = cfg.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const deadMs = cfg.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
   const tokenKey = `peerplay:guest:${cfg.roomCode.toUpperCase()}`;
   const listeners = new Map<GuestEvent, Set<(...args: any[]) => void>>();
 
@@ -47,6 +55,8 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
   let retryIndex = 0;
   let cancelRetry: (() => void) | null = null;
   let cancelWelcomeTimer: (() => void) | null = null;
+  let cancelPing: (() => void) | null = null;
+  let cancelWatchdog: (() => void) | null = null;
   let pendingConnect: Promise<{ ok: true; seat: PlayerId } | { ok: false; reason: string }> | null = null;
   let settle: ((r: { ok: true; seat: PlayerId } | { ok: false; reason: string }) => void) | null = null;
 
@@ -74,7 +84,40 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
     cancelWelcomeTimer = null;
   }
 
+  function stopHeartbeat(): void {
+    cancelPing?.();
+    cancelPing = null;
+    cancelWatchdog?.();
+    cancelWatchdog = null;
+  }
+
+  function armWatchdog(ch: Channel): void {
+    cancelWatchdog?.();
+    cancelWatchdog = cfg.clock.setTimer(deadMs, () => {
+      cancelWatchdog = null;
+      if (ch !== channel || stopped) return;
+      detach();
+      ch.close();
+      onDropped();
+    });
+  }
+
+  function startHeartbeat(ch: Channel): void {
+    stopHeartbeat();
+    armWatchdog(ch);
+    const loop = (): void => {
+      cancelPing = cfg.clock.setTimer(pingMs, () => {
+        cancelPing = null;
+        if (ch !== channel || stopped) return;
+        try { ch.send({ t: 'ping' }); } catch { /* a dead channel is caught by the watchdog */ }
+        loop();
+      });
+    };
+    loop();
+  }
+
   function detach(): void {
+    stopHeartbeat();
     clearWelcomeTimer();
     for (const off of channelOffs) off();
     channelOffs = [];
@@ -104,6 +147,7 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
 
   function handle(ch: Channel, raw: unknown): void {
     if (ch !== channel || stopped) return;
+    if (welcomed && cancelWatchdog) armWatchdog(ch);
     const m = parseHostMessage(raw);
     if (!m) return;
     switch (m.t) {
@@ -114,6 +158,7 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
         lobbyInfo = m.lobby;
         // best-effort: a failed write only costs the seat reclaim after an app restart
         void cfg.store.set(tokenKey, m.token).catch(() => {});
+        startHeartbeat(ch);
         setState(ch.kind === 'relay' ? 'hosted' : 'peered');
         emit('lobby', m.lobby);
         resolveConnect({ ok: true, seat: m.seat });

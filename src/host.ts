@@ -27,6 +27,8 @@ export interface HostConfig<S> {
   makeToken?: () => string;
   /** Saved with the host record so the app can re-open the same relay room after a restart. */
   hostSecret?: string;
+  /** A seated guest silent this long is treated as disconnected; defaults to 15000. */
+  heartbeatTimeoutMs?: number;
   onError?: (err: unknown) => void;
 }
 
@@ -54,6 +56,7 @@ interface Seat {
   token: string;
   channel: Channel | null;
   connected: boolean;
+  watchCancel?: (() => void) | undefined;
 }
 
 const HOST_ID: PlayerId = 'p0';
@@ -61,6 +64,8 @@ export const MAX_SEATS = 6;
 const SAVE_INTERVAL_MS = 2000;
 const PENDING_TIMEOUT_MS = 10_000;
 const MAX_PENDING = 16;
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 5000;
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15_000;
 
 export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost): HostSession {
   const { game } = cfg;
@@ -70,6 +75,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
       id: s.id, name: s.name, token: s.token ?? makeToken(), channel: null, connected: s.id === HOST_ID,
     }))
     : [{ id: HOST_ID, name: cfg.hostName, token: makeToken(), channel: null, connected: true }];
+  const heartbeatTimeoutMs = cfg.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
   const bySeatChannel = new Map<Channel, Seat>();
   /** Pre-hello channels in arrival order, with the cancel for their expiry timer. */
   const pending = new Map<Channel, () => void>();
@@ -292,6 +298,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         owner.connected = true;
         unpend(ch);
         bySeatChannel.set(ch, owner);
+        watch(owner, ch);
         old?.close();
         guard(() => send(ch, { t: 'welcome', seat: owner.id, token: owner.token, lobby: lobby() }));
         reconcileTimer();
@@ -312,9 +319,21 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     seats.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
     unpend(ch);
     bySeatChannel.set(ch, seat);
+    watch(seat, ch);
     guard(() => send(ch, { t: 'welcome', seat: seat.id, token: seat.token, lobby: lobby() }));
     broadcastLobby();
     persist();
+  }
+
+  /** (Re)starts the silence watchdog for a seated channel; expiry closes it like a disconnect. */
+  function watch(seat: Seat, ch: Channel): void {
+    seat.watchCancel?.();
+    seat.watchCancel = cfg.clock.setTimer(heartbeatTimeoutMs, () => {
+      seat.watchCancel = undefined;
+      if (closed || seat.channel !== ch) return;
+      ch.close();
+      handleClose(ch);
+    });
   }
 
   function handleMessage(ch: Channel, raw: unknown): void {
@@ -322,6 +341,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     const m = parseGuestMessage(raw);
     if (!m) return;
     const seat = bySeatChannel.get(ch);
+    if (seat) watch(seat, ch);
     if (!seat) {
       if (m.t === 'hello' && pending.has(ch)) handleHello(ch, m);
       return;
@@ -372,6 +392,10 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     const seat = bySeatChannel.get(ch);
     if (!seat) return;
     bySeatChannel.delete(ch);
+    if (seat.channel === ch) {
+      seat.watchCancel?.();
+      seat.watchCancel = undefined;
+    }
     if (closed) return;
     if (!match) {
       seats.splice(seats.indexOf(seat), 1);
@@ -469,6 +493,10 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
       stopTimer();
       for (const off of offs) off();
       for (const cancel of pending.values()) cancel();
+      for (const s of seats) {
+        s.watchCancel?.();
+        s.watchCancel = undefined;
+      }
       for (const ch of [...pending.keys(), ...bySeatChannel.keys()]) ch.close();
       cfg.transport.close();
       return writeChain;

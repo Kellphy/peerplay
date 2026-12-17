@@ -16,6 +16,8 @@ function setup() {
   const store = createMemoryStore();
   const mk = (roomCode = 'ABC234', connector: GuestConnector = net.guest()) => createGuestSession({
     connector, roomCode, name: 'Ana', game: { id: 'tic-tac-toe', version: 1 }, store, clock,
+    // scripted hosts stay silent for long stretches; heartbeat is covered in heartbeat.test.ts
+    heartbeatTimeoutMs: 1e9, heartbeatIntervalMs: 1e9,
   });
   return { net, clock, host, store, mk };
 }
@@ -177,6 +179,8 @@ test('stored token reclaims the seat after an app restart', async () => {
   g.close();
   const g2 = createGuestSession({
     connector: net.guest(), roomCode: 'ABC234', name: 'Ana', game: { id: 'tic-tac-toe', version: 1 }, store, clock,
+    // scripted hosts stay silent for long stretches; heartbeat is covered in heartbeat.test.ts
+    heartbeatTimeoutMs: 1e9, heartbeatIntervalMs: 1e9,
   });
   assert.deepEqual(await g2.connect(), { ok: true, seat: 'p1' });
 });

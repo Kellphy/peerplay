@@ -20,6 +20,8 @@ The host and guest run a different game id or version, or a different protocol v
 
 The turn timer pauses while any seated player is disconnected, and resumes with the same remaining time when everyone is back. A disconnect never ends a match or gives anyone a win.
 
+**The timer is paused but the other player is still there?** Wait up to 15 s. A peer that vanished without closing its connection (closed tab, lost signal) is detected by the heartbeat after 15 s of silence, and a briefly stalled peer is reconnected automatically; the timer resumes once they are back.
+
 ## A guest cannot rejoin
 
 A returning guest uses a token stored on their device. If the match has started and the token is lost, the seat cannot be claimed (`match_started`). Rooms with all seats taken answer `room_full`.

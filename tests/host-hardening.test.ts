@@ -51,8 +51,11 @@ test('a channel that never says hello is closed after 10 s', async () => {
   clock.advance(1);
   await flush();
   assert.equal(idle.isClosed(), true);
-  clock.advance(60_000);
-  await flush();
+  for (let i = 0; i < 12; i++) {
+    a.ch.send({ t: 'ping' });
+    clock.advance(5000);
+    await flush();
+  }
   assert.equal(a.got[0].t, 'welcome');
   a.ch.send({ t: 'ping' });
   await flush();
