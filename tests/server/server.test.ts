@@ -265,9 +265,11 @@ test('reserved room keeps its game id', async () => {
   const s = await start('auto');
   const h = await connect(s.ws, { t: 'join', room: 'ABCD23', role: 'host', mode: 'auto', gameId: 'duma' });
   await joinedSecret(h);
+  const g = await guest(s.ws);
+  await g.next();
+  await h.next();
   h.ws.close();
-  await h.waitClosed();
-  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(await g.next(), { t: 'host-away' });
   assert.deepEqual(await roomInfo(s.http), { mode: 'auto', hostOnline: false, gameId: 'duma' });
 });
 

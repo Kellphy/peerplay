@@ -151,6 +151,16 @@ test('fetchRoomInfo returns gameId', async () => {
   host.close();
 });
 
+test('host re-join after a drop keeps sending its gameId', async () => {
+  const { app, cfg } = await start();
+  const statuses: string[] = [];
+  const host = await createRelayHost(cfg, 'ABCD23', 'auto', { gameId: 'duma', onStatus: (s) => statuses.push(s) });
+  dropAll(app);
+  await until(() => statuses.includes('online'), 'online');
+  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true, gameId: 'duma' });
+  host.close();
+});
+
 test('fetchRoomInfo drops an invalid gameId', async () => {
   const srv = httpServer((_req, res) => {
     res.setHeader('content-type', 'application/json');

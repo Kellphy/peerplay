@@ -14,7 +14,7 @@ export interface RelayHostOptions {
   clock?: Clock;
   /** The room's host secret from an earlier session; without it the server issues a new one. */
   secret?: string;
-  /** The game this room plays; sent on every (re)join so the room lookup can return it. */
+  /** The game this room plays, sent on every (re)join: lowercase letters, digits and dashes, 1-32 chars; other values are ignored by the service. */
   gameId?: string;
   onStatus?: (s: RelayHostStatus) => void;
   /** Called when the transport gives up (e.g. `room_taken` after the grace period ended). */
