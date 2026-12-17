@@ -36,6 +36,7 @@ export interface HostSession {
   move(name: string, args?: unknown): Rejection | null;
   presence(data: unknown): void;
   rematch(): void;
+  persistNow(): Promise<void>;
   snapshot(): PlayerSnapshot | null;
   matchState(): MatchState<unknown> | null;
   on(event: 'lobby', cb: (l: LobbyInfo) => void): () => void;
@@ -54,6 +55,7 @@ interface Seat {
 
 const HOST_ID: PlayerId = 'p0';
 export const MAX_SEATS = 6;
+const SAVE_INTERVAL_MS = 2000;
 
 export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost): HostSession {
   const { game } = cfg;
@@ -74,6 +76,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
   let timerRemaining: number | null = restored ? restored.timerRemainingMs : null;
   let timerDeadline: number | null = null;
   let timerCancel: (() => void) | null = null;
+  let saveCancel: (() => void) | null = null;
   let writeChain: Promise<void> = Promise.resolve();
 
   const lobbyCbs = new Set<(l: LobbyInfo) => void>();
@@ -110,7 +113,18 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     if (timerDeadline !== null) timerRemaining = Math.max(0, timerDeadline - cfg.clock.now());
     timerCancel?.();
     timerCancel = null;
+    saveCancel?.();
+    saveCancel = null;
     timerDeadline = null;
+  }
+
+  function armSaver(): void {
+    saveCancel = cfg.clock.setTimer(SAVE_INTERVAL_MS, () => {
+      saveCancel = null;
+      if (timerDeadline === null) return;
+      persist();
+      armSaver();
+    });
   }
 
   function reconcileTimer(): void {
@@ -123,6 +137,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     if (timerRunning()) return;
     timerDeadline = cfg.clock.now() + timerRemaining;
     timerCancel = cfg.clock.setTimer(timerRemaining, onTimerFire);
+    armSaver();
   }
 
   function resetTimer(): void {
@@ -136,6 +151,8 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
   }
 
   function onTimerFire(): void {
+    saveCancel?.();
+    saveCancel = null;
     timerCancel = null;
     timerDeadline = null;
     timerRemaining = null;
@@ -146,6 +163,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     } catch (err) {
       guard(() => { throw err; });
     }
+    // Game has no timeout move for this state: the timer stays off until the next change.
     if (!out) return;
     match = out.match;
     rematchVotes = [];
@@ -408,6 +426,10 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
       }
     },
     rematch: () => voteRematch(HOST_ID),
+    persistNow() {
+      persist();
+      return writeChain;
+    },
     snapshot: () => snapshotFor(HOST_ID),
     matchState: () => match as MatchState<unknown> | null,
     on: on as HostSession['on'],

@@ -63,7 +63,10 @@ test('reconnect with a token replaces a live channel', async () => {
   const net = createMemoryNetwork();
   const host = createHostSession({ ...base(net, createMemoryStore()), seed: 1 });
   const a = await connect(net);
+  let aClosed = false;
+  a.ch.onClose(() => { aClosed = true; });
   const b = await connect(net, a.got[0].token);
+  assert.equal(aClosed, true);
   assert.equal(b.got[0].seat, 'p1');
   assert.equal(host.lobby().seats.length, 2);
   assert.equal(host.lobby().seats[1]!.connected, true);
@@ -75,7 +78,7 @@ test('missing data or different gameVersion restores null', async () => {
   assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null);
   const host = createHostSession({ ...base(net, store), seed: 1 });
   await flush();
-  const a = await connect(net);
+  await connect(net);
   await flush();
   host.close();
   await flush();
@@ -83,5 +86,50 @@ test('missing data or different gameVersion restores null', async () => {
   data.gameVersion = 2;
   await store.set(KEY, JSON.stringify(data));
   assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null);
+});
+
+test('restore rejects corrupt or mismatched data', async () => {
+  const store = createMemoryStore();
+  const net = createMemoryNetwork();
+  const host = createHostSession({ ...base(net, store), seed: 1 });
+  await connect(net);
+  await flush();
+  host.close();
+  await flush();
+  const good = JSON.parse(store.dump()[KEY]!);
+  for (const bad of [{ ...good, gameId: 'other' }, { ...good, seats: [{}] }, { ...good, seats: [{ id: 'p1', name: 'x', token: null }] }]) {
+    await store.set(KEY, JSON.stringify(bad));
+    assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null);
+  }
+  await store.set(KEY, '{not json');
+  assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null);
+});
+
+test('killed host (no close) restores at most one save interval of stale time', async () => {
+  const store = createMemoryStore();
+  const clock = createFakeClock();
+  const net1 = createMemoryNetwork();
+  const host = createHostSession({ ...base(net1, store, clock), seed: 1, options: { timer: 10 } });
+  const a = await connect(net1);
+  host.start();
+  clock.advance(4500);
+  await flush();
+
+  const restored = (await restoreHostSession({ ...base(createMemoryNetwork(), store) }))!;
+  const snap = restored.snapshot()!;
+  assert.ok(snap.timer.remainingMs! <= 6000 && snap.timer.remainingMs! > 0);
+  assert.equal(snap.timer.paused, true);
   void a;
+});
+
+test('persistNow writes immediately', async () => {
+  const store = createMemoryStore();
+  const clock = createFakeClock();
+  const net = createMemoryNetwork();
+  const host = createHostSession({ ...base(net, store, clock), seed: 1, options: { timer: 10 } });
+  await connect(net);
+  host.start();
+  clock.advance(1000);
+  await host.persistNow();
+  assert.equal(JSON.parse(store.dump()[KEY]!).timerRemainingMs, 9000);
 });
