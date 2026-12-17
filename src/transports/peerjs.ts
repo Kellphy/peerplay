@@ -1,4 +1,4 @@
-import { Peer } from 'peerjs';
+import { Peer, PeerErrorType } from 'peerjs';
 import type { DataConnection, PeerOptions } from 'peerjs';
 import type { Channel, GuestConnector, HostTransport } from '../transport.ts';
 import type { NetConfig } from './relay.ts';
@@ -6,6 +6,7 @@ import type { NetConfig } from './relay.ts';
 export const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }];
 
 const CONNECT_TIMEOUT_MS = 10_000;
+const RECONNECT_BACKOFF_MS = [1000, 2000, 5000, 10_000];
 
 function peerOptions(cfg: NetConfig): PeerOptions {
   const u = new URL(cfg.baseUrl);
@@ -41,7 +42,10 @@ class DirectChannel implements Channel {
       for (const cb of [...this.messageCbs]) cb(data);
     });
     conn.on('close', () => this.markClosed());
-    conn.on('error', () => this.markClosed());
+    conn.on('error', () => {
+      this.markClosed();
+      conn.close();
+    });
   }
 
   send(msg: unknown): void {
@@ -73,38 +77,77 @@ class DirectChannel implements Channel {
 }
 
 /** Channels are unbuffered: attach onMessage/onClose synchronously in onChannel. */
-export function createPeerHost(cfg: NetConfig, roomCode: string): Promise<HostTransport> {
+export function createPeerHost(cfg: NetConfig, roomCode: string, onError?: (err: unknown) => void): Promise<HostTransport> {
   return new Promise((resolve, reject) => {
     const peer = new Peer(peerIdFor(roomCode), peerOptions(cfg));
     const cbs = new Set<(ch: Channel) => void>();
     let opened = false;
+    let closed = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const tryReconnect = () => {
+      retryTimer = null;
+      if (closed || peer.destroyed || !peer.disconnected) return;
+      try {
+        peer.reconnect();
+      } catch (e) {
+        onError?.(e);
+      }
+      scheduleRetry();
+    };
+    const scheduleRetry = () => {
+      if (closed || retryTimer) return;
+      const delay = RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)];
+      attempt++;
+      retryTimer = setTimeout(tryReconnect, delay);
+    };
+
     const transport: HostTransport = {
       onChannel(cb) {
         cbs.add(cb);
         return () => cbs.delete(cb);
       },
       close() {
+        closed = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = null;
         peer.destroy();
       },
     };
     peer.on('open', () => {
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = null;
+      attempt = 0;
+      if (opened) return;
       opened = true;
       resolve(transport);
     });
+    peer.on('disconnected', () => {
+      if (!opened || closed || peer.destroyed) return;
+      tryReconnect();
+    });
     peer.on('error', (err) => {
-      if (opened) return;
-      peer.destroy();
-      reject(new Error((err.type as string) === 'unavailable-id' ? 'room_taken' : 'failed'));
+      if (!opened) {
+        peer.destroy();
+        reject(new Error(err.type === PeerErrorType.UnavailableID ? 'room_taken' : 'failed'));
+        return;
+      }
+      onError?.(err);
+      if (!closed && !peer.destroyed && peer.disconnected) scheduleRetry();
     });
     peer.on('connection', (conn) => {
+      const timer = setTimeout(() => conn.close(), CONNECT_TIMEOUT_MS);
       conn.on('open', () => {
+        clearTimeout(timer);
         const ch = new DirectChannel(conn);
         for (const cb of [...cbs]) cb(ch);
       });
+      conn.on('close', () => clearTimeout(timer));
+      conn.on('error', () => clearTimeout(timer));
     });
   });
 }
-
 /** Channels are unbuffered: attach onMessage/onClose right after connect() resolves. */
 export function createPeerConnector(cfg: NetConfig): GuestConnector {
   return {

@@ -13,7 +13,7 @@ const MAX_ATTEMPTS = 5;
 
 export async function openHost(
   cfg: NetConfig,
-  opts: { rng: Rng; hostMode: ConnectionMode; serverMode: ConnectionMode },
+  opts: { rng: Rng; hostMode: ConnectionMode; serverMode: ConnectionMode; onError?: (err: unknown) => void },
 ): Promise<{ roomCode: string; transport: HostTransport; effectiveMode: ConnectionMode }> {
   const effective = effectiveMode(opts.serverMode, opts.hostMode);
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -27,7 +27,7 @@ export async function openHost(
     }
     if (effective === 'hosted') return { roomCode, transport: relay, effectiveMode: effective };
     try {
-      const peer = await createPeerHost(cfg, roomCode);
+      const peer = await createPeerHost(cfg, roomCode, opts.onError);
       return { roomCode, transport: mergeHostTransports(relay, peer), effectiveMode: effective };
     } catch (e) {
       relay.close();
@@ -58,6 +58,7 @@ export async function fetchServerMode(cfg: NetConfig): Promise<ConnectionMode> {
     const res = await fetch(`${cfg.baseUrl}/api/config`);
     if (res.status !== 200) throw new Error('failed');
     const body = (await res.json()) as { mode: ConnectionMode };
+    if (body.mode !== 'auto' && body.mode !== 'peered' && body.mode !== 'hosted') throw new Error('failed');
     return body.mode;
   } catch {
     throw new Error('failed');
