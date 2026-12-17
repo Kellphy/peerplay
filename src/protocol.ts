@@ -6,7 +6,13 @@ export const MAX_MESSAGE_BYTES = 65536;
 
 export type ConnectionMode = 'auto' | 'peered' | 'hosted';
 
-export interface SeatInfo { id: PlayerId; name: string; connected: boolean }
+export interface SeatInfo {
+  id: PlayerId;
+  name: string;
+  connected: boolean;
+  /** How this connected guest reaches the host; unset for the host seat, disconnected seats and in-memory links. */
+  transport?: 'direct' | 'relay';
+}
 export interface LobbyInfo {
   roomCode: string;
   gameId: string;

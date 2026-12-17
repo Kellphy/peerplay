@@ -257,3 +257,41 @@ test('guest presence is relayed to other guests', async () => {
   assert.deepEqual(b.got.at(-1), { t: 'presence', from: 'p1', data: 'hey' });
   assert.notEqual(a.got.at(-1).t, 'presence');
 });
+
+test('seats report the transport their guest is attached through, updated on reconnect', async () => {
+  const net = createMemoryNetwork();
+  const inner = net.host('ABC234');
+  let kind: 'direct' | 'relay' = 'direct';
+  const transport = {
+    onChannel: (cb: (ch: Channel) => void) => inner.onChannel((ch) => cb({ ...ch, kind })),
+    close: () => inner.close(),
+  };
+  const host = createHostSession({
+    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport,
+    store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1,
+  });
+  const ch = await net.guest().connect('ABC234');
+  const got: any[] = [];
+  ch.onMessage((m) => got.push(m));
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  await flush();
+  assert.equal(host.lobby().seats[0]!.transport, undefined);
+  assert.equal(host.lobby().seats[1]!.transport, 'direct');
+  assert.equal(got[0].lobby.seats[1].transport, 'direct');
+  host.start();
+  net.drop(ch.peerId);
+  await flush();
+  assert.equal(host.lobby().seats[1]!.transport, undefined);
+  kind = 'relay';
+  const ch2 = await net.guest().connect('ABC234');
+  ch2.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana', token: got[0].token });
+  await flush();
+  assert.equal(host.lobby().seats[1]!.transport, 'relay');
+  assert.equal(host.snapshot()!.seats[1]!.transport, 'relay');
+});
+
+test('memory channels leave seat transport unset', async () => {
+  const { host, join } = setup();
+  await join();
+  assert.equal('transport' in host.lobby().seats[1]!, false);
+});

@@ -97,7 +97,12 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
   const presenceCbs = new Set<(from: PlayerId, data: unknown) => void>();
 
   const seatIds = () => seats.map((s) => s.id);
-  const seatInfos = (): SeatInfo[] => seats.map((s) => ({ id: s.id, name: s.name, connected: s.connected }));
+  const seatInfos = (): SeatInfo[] => seats.map((s) => {
+    const info: SeatInfo = { id: s.id, name: s.name, connected: s.connected };
+    const kind = s.connected ? s.channel?.kind : undefined;
+    if (kind === 'direct' || kind === 'relay') info.transport = kind;
+    return info;
+  });
 
   function currentOptions(): OptionValues {
     if (match) return match.options;
