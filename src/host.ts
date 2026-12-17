@@ -1,6 +1,8 @@
 import { defaultOptions, validateOptions } from './options.ts';
 import type { OptionValues } from './options.ts';
-import { createMatch, applyMove, viewFor } from './match.ts';
+import { createMatch, applyMove, applyTimeout, rematch as newRematch, viewFor } from './match.ts';
+import { hostStorageKey } from './persist.ts';
+import type { StoredHost } from './persist.ts';
 import type { MatchState } from './match.ts';
 import { PROTOCOL_VERSION, parseGuestMessage } from './protocol.ts';
 import type {
@@ -53,18 +55,26 @@ interface Seat {
 const HOST_ID: PlayerId = 'p0';
 export const MAX_SEATS = 6;
 
-export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
+export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost): HostSession {
   const { game } = cfg;
   const makeToken = cfg.makeToken ?? (() => crypto.randomUUID());
-  const seats: Seat[] = [
-    { id: HOST_ID, name: cfg.hostName, token: makeToken(), channel: null, connected: true },
-  ];
+  const seats: Seat[] = restored
+    ? restored.seats.map((s) => ({
+      id: s.id, name: s.name, token: s.token ?? makeToken(), channel: null, connected: s.id === HOST_ID,
+    }))
+    : [{ id: HOST_ID, name: cfg.hostName, token: makeToken(), channel: null, connected: true }];
   const bySeatChannel = new Map<Channel, Seat>();
   const pending = new Set<Channel>();
   const offs: Array<() => void> = [];
-  let optionValues: OptionValues = cfg.options ?? {};
-  let match: MatchState<S> | null = null;
+  let optionValues: OptionValues = restored?.options ?? cfg.options ?? {};
+  let match: MatchState<S> | null = restored?.started ? (restored.match as MatchState<S>) : null;
   let closed = false;
+  let rematchVotes: PlayerId[] = [];
+
+  let timerRemaining: number | null = restored ? restored.timerRemainingMs : null;
+  let timerDeadline: number | null = null;
+  let timerCancel: (() => void) | null = null;
+  let writeChain: Promise<void> = Promise.resolve();
 
   const lobbyCbs = new Set<(l: LobbyInfo) => void>();
   const updateCbs = new Set<(s: PlayerSnapshot, e: GameEvent[]) => void>();
@@ -91,13 +101,106 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
     };
   }
 
+  const anyGuestDown = () => seats.some((s) => s.id !== HOST_ID && !s.connected);
+  const timerRunning = () => timerDeadline !== null;
+  const timerNow = (): number | null =>
+    timerDeadline !== null ? Math.max(0, timerDeadline - cfg.clock.now()) : timerRemaining;
+
+  function stopTimer(): void {
+    if (timerDeadline !== null) timerRemaining = Math.max(0, timerDeadline - cfg.clock.now());
+    timerCancel?.();
+    timerCancel = null;
+    timerDeadline = null;
+  }
+
+  function reconcileTimer(): void {
+    if (!match || match.result || timerRemaining === null || closed) {
+      stopTimer();
+      if (!match || match.result) timerRemaining = null;
+      return;
+    }
+    if (anyGuestDown()) return stopTimer();
+    if (timerRunning()) return;
+    timerDeadline = cfg.clock.now() + timerRemaining;
+    timerCancel = cfg.clock.setTimer(timerRemaining, onTimerFire);
+  }
+
+  function resetTimer(): void {
+    stopTimer();
+    timerRemaining = null;
+    if (match && !match.result) {
+      const ms = game.turnTimeoutMs?.(match.state, match.options);
+      if (typeof ms === 'number' && ms > 0) timerRemaining = ms;
+    }
+    reconcileTimer();
+  }
+
+  function onTimerFire(): void {
+    timerCancel = null;
+    timerDeadline = null;
+    timerRemaining = null;
+    if (!match || closed) return;
+    let out: ReturnType<typeof applyTimeout<S>> = null;
+    try {
+      out = applyTimeout(game, match, cfg.clock.now());
+    } catch (err) {
+      guard(() => { throw err; });
+    }
+    if (!out) return;
+    match = out.match;
+    rematchVotes = [];
+    resetTimer();
+    persist();
+    broadcastUpdate(out.events);
+  }
+
+  function persist(): void {
+    if (closed) return;
+    let json: string;
+    try {
+      const data: StoredHost = {
+        v: 1,
+        gameId: game.id,
+        gameVersion: game.version,
+        roomCode: cfg.roomCode,
+        connectionMode: cfg.connectionMode,
+        options: match ? match.options : optionValues,
+        started: match !== null,
+        seats: seats.map((s) => ({ id: s.id, name: s.name, token: s.token })),
+        match: match as MatchState<unknown> | null,
+        timerRemainingMs: match ? timerNow() : null,
+      };
+      json = JSON.stringify(data);
+    } catch (err) {
+      return guard(() => { throw err; });
+    }
+    writeChain = writeChain
+      .then(() => cfg.store.set(hostStorageKey(cfg.roomCode), json))
+      .catch((err) => { guard(() => { throw err; }); });
+  }
+
   function snapshotFor(id: PlayerId): PlayerSnapshot | null {
     if (!match) return null;
     const v = viewFor(game, match, id);
+    const remaining = timerNow();
     return {
       you: id, seats: seatInfos(), view: v.view, currentPlayers: v.currentPlayers,
-      result: v.result, turnSeq: v.turnSeq, timer: { remainingMs: null, paused: false },
+      result: v.result, turnSeq: v.turnSeq,
+      timer: { remainingMs: remaining, paused: remaining !== null && !timerRunning() },
+      rematchVotes: [...rematchVotes],
     };
+  }
+
+  function voteRematch(id: PlayerId): void {
+    if (closed || !match || !match.result || rematchVotes.includes(id)) return;
+    rematchVotes.push(id);
+    if (seats.every((s) => rematchVotes.includes(s.id))) {
+      match = newRematch(game, match, randomSeed());
+      rematchVotes = [];
+      resetTimer();
+      persist();
+    }
+    broadcastUpdate([]);
   }
 
   const eventsFor = (events: GameEvent[], id: PlayerId) =>
@@ -145,6 +248,26 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
     if (m.protocol !== PROTOCOL_VERSION || m.gameId !== game.id || m.gameVersion !== game.version) {
       return refuse(ch, 'version_mismatch');
     }
+    if (m.token !== undefined) {
+      const owner = seats.find((s) => s.id !== HOST_ID && s.token === m.token);
+      if (owner) {
+        const old = owner.channel;
+        if (old) bySeatChannel.delete(old);
+        owner.channel = ch;
+        owner.connected = true;
+        pending.delete(ch);
+        bySeatChannel.set(ch, owner);
+        old?.close();
+        send(ch, { t: 'welcome', seat: owner.id, token: owner.token, lobby: lobby() });
+        reconcileTimer();
+        broadcastLobby();
+        if (match) {
+          send(ch, { t: 'update', snapshot: snapshotFor(owner.id)!, events: [] });
+          persist();
+        }
+        return;
+      }
+    }
     if (match) return refuse(ch, 'match_started');
     if (seats.length >= Math.min(game.maxPlayers, MAX_SEATS)) return refuse(ch, 'room_full');
     let n = 1;
@@ -156,6 +279,7 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
     bySeatChannel.set(ch, seat);
     send(ch, { t: 'welcome', seat: seat.id, token: seat.token, lobby: lobby() });
     broadcastLobby();
+    persist();
   }
 
   function handleMessage(ch: Channel, raw: unknown): void {
@@ -169,8 +293,9 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
     }
     switch (m.t) {
       case 'hello':
-      case 'rematch':
         return;
+      case 'rematch':
+        return voteRematch(seat.id);
       case 'ping':
         return send(ch, { t: 'pong' });
       case 'presence':
@@ -200,6 +325,9 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
     }
     if ('rejected' in out) return out.rejected;
     match = out.match;
+    rematchVotes = [];
+    resetTimer();
+    persist();
     broadcastUpdate(out.events);
     return null;
   }
@@ -213,9 +341,12 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
     if (!match) {
       seats.splice(seats.indexOf(seat), 1);
       broadcastLobby();
+      persist();
     } else {
       seat.connected = false;
       seat.channel = null;
+      reconcileTimer();
+      persist();
       broadcastLobby();
       broadcastUpdate([]);
     }
@@ -227,6 +358,8 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
     ch.onMessage((raw) => handleMessage(ch, raw));
     ch.onClose(() => handleClose(ch));
   }));
+
+  reconcileTimer();
 
   function on(event: string, cb: (...a: never[]) => void): () => void {
     const set = (event === 'lobby' ? lobbyCbs : event === 'update' ? updateCbs : presenceCbs) as Set<unknown>;
@@ -244,6 +377,7 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
       if (!v.ok) return v;
       optionValues = v.values;
       broadcastLobby();
+      persist();
       return { ok: true };
     },
     start() {
@@ -257,6 +391,8 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
         players: seats.map((s) => ({ id: s.id, name: s.name })),
         options: v.values,
       });
+      resetTimer();
+      persist();
       broadcastLobby();
       broadcastUpdate([]);
       return { ok: true };
@@ -271,13 +407,15 @@ export function createHostSession<S>(cfg: HostConfig<S>): HostSession {
         if (s.id !== HOST_ID && s.channel && s.connected) send(s.channel, { t: 'presence', from: HOST_ID, data });
       }
     },
-    rematch() {},
+    rematch: () => voteRematch(HOST_ID),
     snapshot: () => snapshotFor(HOST_ID),
     matchState: () => match as MatchState<unknown> | null,
     on: on as HostSession['on'],
     close() {
       if (closed) return;
+      persist();
       closed = true;
+      stopTimer();
       for (const off of offs) off();
       for (const ch of [...pending, ...bySeatChannel.keys()]) ch.close();
       cfg.transport.close();

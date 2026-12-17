@@ -25,6 +25,7 @@ export interface PlayerSnapshot {
   result: MatchResult | null;
   turnSeq: number;
   timer: TimerInfo;
+  rematchVotes: PlayerId[];
 }
 
 export type GuestMessage =
@@ -75,7 +76,8 @@ function validLobby(v: unknown): v is LobbyInfo {
 }
 
 function validSnapshot(v: unknown): v is PlayerSnapshot {
-  return isObj(v) && isStr(v.you) && isNum(v.turnSeq) && Array.isArray(v.currentPlayers);
+  return isObj(v) && isStr(v.you) && isNum(v.turnSeq) && Array.isArray(v.currentPlayers)
+    && (v.rematchVotes === undefined || Array.isArray(v.rematchVotes));
 }
 
 export function parseGuestMessage(raw: unknown): GuestMessage | null {
