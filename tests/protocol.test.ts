@@ -36,6 +36,15 @@ test('oversized and unserializable messages return null', () => {
   assert.equal(parseGuestMessage({ t: 'presence', data: 1n }), null);
 });
 
+test('validates exactly the JSON text, not live object behaviour', () => {
+  const sneaky = { t: 'presence', data: 'x'.repeat(70000), toJSON() { return { t: 'ping' }; } };
+  assert.deepEqual(parseGuestMessage(sneaky), { t: 'ping' });
+  const getter = { get t() { return 'ping'; } };
+  assert.deepEqual(parseGuestMessage(getter), { t: 'ping' });
+  const msg = parseGuestMessage({ t: 'presence', data: { a: undefined, f() {} } });
+  assert.deepEqual(msg, { t: 'presence', data: {} });
+});
+
 test('host messages', () => {
   assert.deepEqual(parseHostMessage({ t: 'refused', reason: 'room_full' }), { t: 'refused', reason: 'room_full' });
   assert.equal(parseHostMessage({ t: 'refused', reason: 'other' }), null);

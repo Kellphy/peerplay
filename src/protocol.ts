@@ -47,7 +47,7 @@ const REFUSAL_REASONS = ['version_mismatch', 'room_full', 'match_started', 'bad_
 
 function toObject(raw: unknown): Record<string, unknown> | null {
   let text: string;
-  let value: unknown = raw;
+  let value: unknown;
   try {
     if (typeof raw === 'string') {
       text = raw;
@@ -57,7 +57,7 @@ function toObject(raw: unknown): Record<string, unknown> | null {
       text = json;
     }
     if (new TextEncoder().encode(text).length > MAX_MESSAGE_BYTES) return null;
-    if (typeof raw === 'string') value = JSON.parse(raw);
+    value = JSON.parse(text);
   } catch {
     return null;
   }
@@ -90,11 +90,11 @@ export function parseGuestMessage(raw: unknown): GuestMessage | null {
         : { t: 'hello', protocol: m.protocol, gameId: m.gameId, gameVersion: m.gameVersion, name: m.name, token: m.token };
     case 'move':
       if (!isStr(m.name) || !Number.isInteger(m.turnSeq) || (m.turnSeq as number) < 0) return null;
-      return 'args' in m
+      return Object.hasOwn(m, 'args')
         ? { t: 'move', name: m.name, args: m.args, turnSeq: m.turnSeq as number }
         : { t: 'move', name: m.name, turnSeq: m.turnSeq as number };
     case 'presence':
-      return 'data' in m ? { t: 'presence', data: m.data } : null;
+      return Object.hasOwn(m, 'data') ? { t: 'presence', data: m.data } : null;
     case 'rematch':
       return { t: 'rematch' };
     case 'ping':
@@ -122,7 +122,7 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
     case 'rejected':
       return isStr(m.code) ? { t: 'rejected', code: m.code } : null;
     case 'presence':
-      return isStr(m.from) && 'data' in m ? { t: 'presence', from: m.from, data: m.data } : null;
+      return isStr(m.from) && Object.hasOwn(m, 'data') ? { t: 'presence', from: m.from, data: m.data } : null;
     case 'pong':
       return { t: 'pong' };
     default:
