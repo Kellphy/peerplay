@@ -4,15 +4,19 @@ import express from 'express';
 import { ExpressPeerServer } from 'peer';
 import { WebSocketServer } from 'ws';
 import { createRelay } from './relay.ts';
+import type { Relay } from './relay.ts';
 import type { ConnectionMode } from '../../src/protocol.ts';
 
-export function createApp(cfg: { mode: ConnectionMode; staticDir?: string; heartbeatMs?: number }): {
+const ROOM_PEER_PREFIX = 'peerplay-';
+
+export function createApp(cfg: { mode: ConnectionMode; staticDir?: string; heartbeatMs?: number; hostGraceMs?: number }): {
   server: http.Server;
+  relay: Relay;
   close(): Promise<void>;
 } {
   const app = express();
   const server = http.createServer(app);
-  const relay = createRelay(cfg.mode, cfg.heartbeatMs);
+  const relay = createRelay(cfg.mode, cfg.heartbeatMs, cfg.hostGraceMs);
 
   // PeerServer gets a manual (noServer) socket server so its listener never
   // sees, and never aborts, upgrades for other paths such as /relay.
@@ -31,11 +35,19 @@ export function createApp(cfg: { mode: ConnectionMode; staticDir?: string; heart
   peerServer.on('error', () => {});
 
   server.on('upgrade', (req, socket, head) => {
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const pathname = url.pathname;
     socket.on('error', () => {});
     if (pathname === '/relay') {
       relay.wss.handleUpgrade(req, socket, head, (ws) => relay.wss.emit('connection', ws, req));
     } else if (pathname === '/peerjs/peerjs' && peerSockets[0]) {
+      // Room host ids are reserved for the relay room's host (token derived from its secret).
+      const id = url.searchParams.get('id') ?? '';
+      if (id.startsWith(ROOM_PEER_PREFIX)
+        && !relay.peerTokenMatches(id.slice(ROOM_PEER_PREFIX.length), url.searchParams.get('token') ?? '')) {
+        socket.destroy();
+        return;
+      }
       const wss = peerSockets[0];
       wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
     } else {
@@ -50,9 +62,9 @@ export function createApp(cfg: { mode: ConnectionMode; staticDir?: string; heart
   });
   app.get('/api/config', (_req, res) => { res.json({ mode: cfg.mode }); });
   app.get('/api/rooms/:code', (req, res) => {
-    const mode = relay.roomMode(req.params.code);
-    if (mode === null) res.status(404).json({ error: 'no_room' });
-    else res.json({ mode });
+    const info = relay.roomInfo(req.params.code);
+    if (info === null) res.status(404).json({ error: 'no_room' });
+    else res.json(info);
   });
   app.use('/peerjs', peerServer);
 
@@ -65,6 +77,7 @@ export function createApp(cfg: { mode: ConnectionMode; staticDir?: string; heart
 
   return {
     server,
+    relay,
     close() {
       relay.close();
       for (const w of peerSockets) {

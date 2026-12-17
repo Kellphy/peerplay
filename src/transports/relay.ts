@@ -1,5 +1,6 @@
 import type { ConnectionMode } from '../protocol.ts';
-import type { ClientToServer, ServerToGuest, ServerToHost } from '../relay-protocol.ts';
+import { createReconnectScheduler } from '../reconnect.ts';
+import type { ClientToServer, RoomInfo, ServerToGuest, ServerToHost } from '../relay-protocol.ts';
 import { systemClock } from '../transport.ts';
 import type { Channel, GuestConnector, HostTransport } from '../transport.ts';
 import type { Clock } from '../types.ts';
@@ -8,7 +9,24 @@ export interface NetConfig {
   baseUrl: string;
 }
 
+export type RelayHostStatus = 'online' | 'reconnecting';
+
+export interface RelayHostOptions {
+  clock?: Clock;
+  /** The room's host secret from an earlier session; without it the server issues a new one. */
+  secret?: string;
+  onStatus?: (s: RelayHostStatus) => void;
+  /** Called when the transport gives up (e.g. `room_taken` after the grace period ended). */
+  onError?: (err: unknown) => void;
+}
+
+export interface RelayHostTransport extends HostTransport {
+  /** The room's host secret: persist it with the room code to re-open the room later. */
+  readonly secret: string;
+}
+
 const JOIN_TIMEOUT_MS = 10_000;
+const RECONNECT_BACKOFF_MS = [0, 1000, 2000, 5000, 10_000];
 
 function wsUrl(cfg: NetConfig): string {
   const u = new URL(cfg.baseUrl);
@@ -84,67 +102,116 @@ class RelayChannel implements Channel {
   }
 }
 
-/** Channels are unbuffered: attach onMessage/onClose synchronously in onChannel, or right after connect() resolves. */
-export function createRelayHost(cfg: NetConfig, roomCode: string, mode: ConnectionMode, clock: Clock = systemClock): Promise<HostTransport> {
+/** Channels are unbuffered: attach onMessage/onClose synchronously in onChannel. */
+export function createRelayHost(
+  cfg: NetConfig,
+  roomCode: string,
+  mode: ConnectionMode,
+  opts: RelayHostOptions = {},
+): Promise<RelayHostTransport> {
+  const clock = opts.clock ?? systemClock;
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl(cfg));
     const channels = new Map<string, RelayChannel>();
     const cbs = new Set<(ch: Channel) => void>();
-    let joined = false;
-    let settled = false;
-    const cancelTimer = clock.setTimer(JOIN_TIMEOUT_MS, () => fail(new Error('timeout')));
-    const fail = (e: Error) => {
-      if (settled) return;
-      settled = true;
-      cancelTimer();
-      ws.close();
-      reject(e);
+    let secret = opts.secret;
+    let ws: WebSocket | null = null;
+    let resolved = false;
+    let online = false;
+    let closed = false;
+    const scheduler = createReconnectScheduler({ delays: RECONNECT_BACKOFF_MS, clock, attempt: () => open() });
+
+    const dropChannels = () => {
+      for (const ch of [...channels.values()]) ch.markClosed();
+      channels.clear();
     };
-    const transport: HostTransport = {
+    const stop = () => {
+      closed = true;
+      scheduler.stop();
+      ws?.close();
+      dropChannels();
+    };
+    const transport: RelayHostTransport = {
+      get secret() {
+        return secret ?? '';
+      },
       onChannel(cb) {
         cbs.add(cb);
         return () => cbs.delete(cb);
       },
       close() {
-        ws.close();
+        if (!closed) stop();
       },
     };
-    ws.onopen = () => sendFrame(ws, { t: 'join', room: roomCode, role: 'host', mode });
-    ws.onmessage = (e) => {
-      const f = parse<ServerToHost>(e.data);
-      if (!f) return;
-      if (f.t === 'joined') {
-        joined = true;
-        if (settled) return;
-        settled = true;
+
+    function open(): void {
+      if (closed) return;
+      const sock = new WebSocket(wsUrl(cfg));
+      ws = sock;
+      let ended = false;
+      const cancelTimer = clock.setTimer(JOIN_TIMEOUT_MS, () => end(new Error('timeout')));
+
+      function end(err: Error): void {
+        if (ended) return;
+        ended = true;
         cancelTimer();
-        resolve(transport);
-      } else if (f.t === 'error') {
-        fail(new Error(f.reason));
-      } else if (f.t === 'guest-joined') {
-        const id = f.clientId;
-        const old = channels.get(id);
-        if (old) old.markClosed();
-        const ch = new RelayChannel(id, ws, (data) => ({ t: 'to', clientId: id, data }), () => {
-          if (channels.get(id) === ch) channels.delete(id);
-        });
-        channels.set(id, ch);
-        for (const cb of [...cbs]) cb(ch);
-      } else if (f.t === 'from') {
-        channels.get(f.clientId)?.deliver(f.data);
-      } else if (f.t === 'guest-left') {
-        const ch = channels.get(f.clientId);
-        channels.delete(f.clientId);
-        ch?.markClosed();
+        sock.close();
+        dropChannels();
+        if (closed) return;
+        if (!resolved) {
+          stop();
+          return reject(err);
+        }
+        if (err.message === 'room_taken' || err.message === 'bad_code') {
+          stop();
+          return opts.onError?.(err);
+        }
+        if (online) {
+          online = false;
+          opts.onStatus?.('reconnecting');
+        }
+        scheduler.trigger();
       }
-    };
-    const onEnd = () => {
-      if (!joined) fail(new Error('failed'));
-      for (const ch of [...channels.values()]) ch.markClosed();
-      channels.clear();
-    };
-    ws.onerror = onEnd;
-    ws.onclose = onEnd;
+
+      sock.onopen = () => sendFrame(sock, secret === undefined
+        ? { t: 'join', room: roomCode, role: 'host', mode }
+        : { t: 'join', room: roomCode, role: 'host', mode, secret });
+      sock.onmessage = (e) => {
+        if (ended) return;
+        const f = parse<ServerToHost>(e.data);
+        if (!f) return;
+        if (f.t === 'joined') {
+          if (online || typeof f.secret !== 'string') return;
+          cancelTimer();
+          secret = f.secret;
+          online = true;
+          scheduler.reset();
+          if (resolved) return opts.onStatus?.('online');
+          resolved = true;
+          resolve(transport);
+        } else if (f.t === 'error') {
+          end(new Error(f.reason));
+        } else if (f.t === 'guest-joined') {
+          const id = f.clientId;
+          const old = channels.get(id);
+          if (old) old.markClosed();
+          const ch = new RelayChannel(id, sock, (data) => ({ t: 'to', clientId: id, data }), () => {
+            if (channels.get(id) === ch) channels.delete(id);
+          });
+          channels.set(id, ch);
+          for (const cb of [...cbs]) cb(ch);
+        } else if (f.t === 'from') {
+          channels.get(f.clientId)?.deliver(f.data);
+        } else if (f.t === 'guest-left') {
+          const ch = channels.get(f.clientId);
+          channels.delete(f.clientId);
+          ch?.markClosed();
+        }
+      };
+      sock.onerror = () => end(new Error('failed'));
+      sock.onclose = () => end(new Error('failed'));
+    }
+
+    open();
   });
 }
 
@@ -182,10 +249,11 @@ export function createRelayConnector(cfg: NetConfig, clock: Clock = systemClock)
             cancelTimer();
             resolve(channel);
           } else if (f.t === 'error') {
-            fail(new Error(f.reason));
+            // The room exists but its host is reconnecting: a retryable failure.
+            fail(new Error(f.reason === 'host_away' ? 'failed' : f.reason));
           } else if (f.t === 'data') {
             channel.deliver(f.data);
-          } else if (f.t === 'host-left') {
+          } else if (f.t === 'host-away') {
             channel.markClosed();
           }
         };
@@ -200,20 +268,25 @@ export function createRelayConnector(cfg: NetConfig, clock: Clock = systemClock)
   };
 }
 
-export async function fetchRoomMode(cfg: NetConfig, roomCode: string): Promise<ConnectionMode | null> {
+export async function fetchRoomInfo(cfg: NetConfig, roomCode: string): Promise<RoomInfo | null> {
   let res: Response;
   try {
-    res = await fetch(`${cfg.baseUrl}/api/rooms/${roomCode}`);
+    res = await fetch(`${cfg.baseUrl}/api/rooms/${encodeURIComponent(roomCode)}`);
   } catch {
     throw new Error('failed');
   }
   if (res.status === 404) return null;
   if (res.status !== 200) throw new Error('failed');
+  let body: Partial<RoomInfo>;
   try {
-    const body = (await res.json()) as { mode: ConnectionMode };
-    return body.mode;
+    body = (await res.json()) as Partial<RoomInfo>;
   } catch {
     throw new Error('failed');
   }
+  const { mode, hostOnline } = body ?? {};
+  if ((mode !== 'auto' && mode !== 'peered' && mode !== 'hosted') || typeof hostOnline !== 'boolean') {
+    throw new Error('failed');
+  }
+  return { mode, hostOnline };
 }
 

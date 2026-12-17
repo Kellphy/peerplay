@@ -2,7 +2,7 @@ import { createApp } from './app.ts';
 import { loadConfig } from './config.ts';
 
 const cfg = loadConfig(process.env);
-const app = createApp({ mode: cfg.mode, staticDir: cfg.staticDir });
+const app = createApp({ mode: cfg.mode, staticDir: cfg.staticDir, hostGraceMs: cfg.hostGraceMs });
 app.server.listen(cfg.port, () => {
   console.log(`peerplay server listening on :${cfg.port} (mode ${cfg.mode})`);
 });

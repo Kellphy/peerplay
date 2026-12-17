@@ -79,9 +79,14 @@ class DirectChannel implements Channel {
 }
 
 /** Channels are unbuffered: attach onMessage/onClose synchronously in onChannel. */
-export function createPeerHost(cfg: NetConfig, roomCode: string, onError?: (err: unknown) => void): Promise<HostTransport> {
+export function createPeerHost(
+  cfg: NetConfig,
+  roomCode: string,
+  token: string,
+  onError?: (err: unknown) => void,
+): Promise<HostTransport> {
   return new Promise((resolve, reject) => {
-    const peer = new Peer(peerIdFor(roomCode), peerOptions(cfg));
+    const peer = new Peer(peerIdFor(roomCode), { ...peerOptions(cfg), token });
     const cbs = new Set<(ch: Channel) => void>();
     let opened = false;
     let closed = false;
@@ -128,6 +133,11 @@ export function createPeerHost(cfg: NetConfig, roomCode: string, onError?: (err:
       if (!closed && !peer.destroyed && peer.disconnected) scheduler.trigger();
     });
     peer.on('connection', (conn) => {
+      // The protocol is JSON objects; other serializations would deliver data the host drops.
+      if (conn.serialization !== 'json') {
+        conn.close();
+        return;
+      }
       const timer = setTimeout(() => conn.close(), CONNECT_TIMEOUT_MS);
       conn.on('open', () => {
         clearTimeout(timer);

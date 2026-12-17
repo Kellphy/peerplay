@@ -12,8 +12,8 @@ type App = ReturnType<typeof createApp>;
 const apps: App[] = [];
 const sockets: WebSocket[] = [];
 
-async function start(mode: ConnectionMode, staticDir?: string, heartbeatMs?: number) {
-  const app = createApp({ mode, staticDir, heartbeatMs });
+async function start(mode: ConnectionMode, staticDir?: string, heartbeatMs?: number, hostGraceMs?: number) {
+  const app = createApp({ mode, staticDir, heartbeatMs, hostGraceMs });
   apps.push(app);
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
   const port = (app.server.address() as AddressInfo).port;
@@ -70,8 +70,16 @@ async function connect(url: string, first: unknown) {
   c.send(first);
   return c;
 }
-const host = (url: string, mode: ConnectionMode = 'auto', room = 'ABCD23') =>
-  connect(url, { t: 'join', room, role: 'host', mode });
+const host = (url: string, mode: ConnectionMode = 'auto', room = 'ABCD23', secret?: string) =>
+  connect(url, secret === undefined ? { t: 'join', room, role: 'host', mode } : { t: 'join', room, role: 'host', mode, secret });
+const sha256 = async (s: string) =>
+  Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))).toString('hex');
+async function joinedSecret(c: Client): Promise<string> {
+  const m = await c.next();
+  assert.equal(m.t, 'joined');
+  assert.equal(typeof m.secret, 'string');
+  return m.secret;
+}
 const guest = (url: string, clientId = 'g1', room = 'ABCD23') =>
   connect(url, { t: 'join', room, role: 'guest', clientId });
 
@@ -97,10 +105,10 @@ test('api carries CORS header for the Android origin', async () => {
 test('host registers a room; second host gets room_taken', async () => {
   const s = await start('auto');
   const h = await host(s.ws);
-  assert.deepEqual(await h.next(), { t: 'joined' });
+  await joinedSecret(h);
   const r = await fetch(`${s.http}/api/rooms/ABCD23`);
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { mode: 'auto' });
+  assert.deepEqual(await r.json(), { mode: 'auto', hostOnline: true });
   const h2 = await host(s.ws);
   assert.deepEqual(await h2.next(), { t: 'error', reason: 'room_taken' });
   await h2.waitClosed();
@@ -143,7 +151,7 @@ test('host mode peered disables relay', async () => {
   const s = await start('auto');
   const h = await host(s.ws, 'peered');
   await h.next();
-  assert.deepEqual(await (await fetch(`${s.http}/api/rooms/ABCD23`)).json(), { mode: 'peered' });
+  assert.deepEqual(await (await fetch(`${s.http}/api/rooms/ABCD23`)).json(), { mode: 'peered', hostOnline: true });
   const g = await guest(s.ws);
   assert.deepEqual(await g.next(), { t: 'error', reason: 'relay_disabled' });
 });
@@ -159,7 +167,7 @@ test('server mode hosted overrides host mode peered', async () => {
   const s = await start('hosted');
   const h = await host(s.ws, 'peered');
   await h.next();
-  assert.deepEqual(await (await fetch(`${s.http}/api/rooms/ABCD23`)).json(), { mode: 'hosted' });
+  assert.deepEqual(await (await fetch(`${s.http}/api/rooms/ABCD23`)).json(), { mode: 'hosted', hostOnline: true });
   const g = await guest(s.ws);
   assert.deepEqual(await g.next(), { t: 'joined' });
   assert.deepEqual(await h.next(), { t: 'guest-joined', clientId: 'g1' });
@@ -191,7 +199,7 @@ test('malformed frames are ignored', async () => {
   assert.deepEqual(await h.next(), { t: 'from', clientId: 'g1', data: 1 });
 });
 
-test('guest leaving notifies host; host leaving notifies guests and removes room', async () => {
+test('guest leaving notifies host; host leaving sends host-away, closes guests and reserves the room', async () => {
   const s = await start('auto');
   const h = await host(s.ws);
   await h.next();
@@ -204,7 +212,58 @@ test('guest leaving notifies host; host leaving notifies guests and removes room
   g2.ws.close();
   assert.deepEqual(await h.next(), { t: 'guest-left', clientId: 'g2' });
   h.ws.close();
-  assert.deepEqual(await g.next(), { t: 'host-left' });
+  assert.deepEqual(await g.next(), { t: 'host-away' });
+  await g.waitClosed();
+  const r = await fetch(`${s.http}/api/rooms/ABCD23`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { mode: 'auto', hostOnline: false });
+  const g3 = await guest(s.ws, 'g3');
+  assert.deepEqual(await g3.next(), { t: 'error', reason: 'host_away' });
+  await g3.waitClosed();
+});
+
+test('host re-joins a reserved room only with its secret', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  const secret = await joinedSecret(h);
+  h.ws.close();
+  await h.waitClosed();
+  const thief = await host(s.ws, 'auto', 'ABCD23');
+  assert.deepEqual(await thief.next(), { t: 'error', reason: 'room_taken' });
+  const wrong = await host(s.ws, 'auto', 'ABCD23', 'not-the-secret');
+  assert.deepEqual(await wrong.next(), { t: 'error', reason: 'room_taken' });
+  const back = await host(s.ws, 'auto', 'ABCD23', secret);
+  assert.deepEqual(await back.next(), { t: 'joined', secret });
+  assert.deepEqual(await (await fetch(`${s.http}/api/rooms/ABCD23`)).json(), { mode: 'auto', hostOnline: true });
+  const g = await guest(s.ws);
+  assert.deepEqual(await g.next(), { t: 'joined' });
+  assert.deepEqual(await back.next(), { t: 'guest-joined', clientId: 'g1' });
+});
+
+test('host with the secret replaces a still-open host socket', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  const secret = await joinedSecret(h);
+  const h2 = await host(s.ws, 'auto', 'ABCD23', secret);
+  assert.deepEqual(await h2.next(), { t: 'joined', secret });
+  await h.waitClosed();
+  const g = await guest(s.ws);
+  assert.deepEqual(await g.next(), { t: 'joined' });
+  assert.deepEqual(await h2.next(), { t: 'guest-joined', clientId: 'g1' });
+});
+
+test('a free code accepts a host-provided secret', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws, 'auto', 'ABCD23', 'my-saved-secret-1234');
+  assert.deepEqual(await h.next(), { t: 'joined', secret: 'my-saved-secret-1234' });
+});
+
+test('reserved room is deleted when the grace period ends', async () => {
+  const s = await start('auto', undefined, undefined, 100);
+  const h = await host(s.ws);
+  await h.next();
+  h.ws.close();
+  await h.waitClosed();
   const deadline = Date.now() + 3000;
   let status = 200;
   while (status !== 404 && Date.now() < deadline) {
@@ -212,6 +271,34 @@ test('guest leaving notifies host; host leaving notifies guests and removes room
     if (status !== 404) await new Promise((r) => setTimeout(r, 50));
   }
   assert.equal(status, 404);
+  const h2 = await host(s.ws);
+  await joinedSecret(h2);
+});
+
+test('invalid code gets bad_code for host and guest', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws, 'auto', 'OOOO11');
+  assert.deepEqual(await h.next(), { t: 'error', reason: 'bad_code' });
+  const g = await guest(s.ws, 'g1', 'OOOO11');
+  assert.deepEqual(await g.next(), { t: 'error', reason: 'bad_code' });
+});
+
+test('PeerJS room ids need the room peer token', async () => {
+  const s = await start('auto');
+  const base = s.ws.replace('/relay', '');
+  const url = (token: string) => `${base}/peerjs/peerjs?key=peerjs&id=peerplay-ABCD23&token=${token}`;
+  const early = new Client(url('x'));
+  early.ws.onerror = () => {};
+  await early.waitClosed();
+  assert.equal(early.msgs.length, 0);
+  const h = await host(s.ws);
+  const secret = await joinedSecret(h);
+  const wrong = new Client(url('x'));
+  wrong.ws.onerror = () => {};
+  await wrong.waitClosed();
+  assert.equal(wrong.msgs.length, 0);
+  const ok = new Client(url(await sha256(secret)));
+  assert.deepEqual(await ok.next(), { type: 'OPEN' });
 });
 
 test('PeerServer is mounted and does not break /relay upgrades', async () => {
@@ -220,7 +307,7 @@ test('PeerServer is mounted and does not break /relay upgrades', async () => {
   assert.equal(r.status, 200);
   assert.notEqual((await r.text()).length, 0);
   const h = await host(s.ws);
-  assert.deepEqual(await h.next(), { t: 'joined' });
+  await joinedSecret(h);
 });
 
 test('static files, SPA fallback and assetlinks', async () => {
