@@ -98,3 +98,11 @@ test('conditions on per-player keys never hold; null accepted with offLabel; wro
   assert.equal(validateOptions(schema, { hard: 'yes' as never }, players).ok, false);
   assert.equal(validateOptions(schema, { timer: '45' as never }, players).ok, false);
 });
+
+test('isPerPlayer is exported and only true for perPlayer choice/number fields', async () => {
+  const { isPerPlayer } = await import('../src/index.ts');
+  assert.equal(isPerPlayer(langField), true);
+  assert.equal(isPerPlayer(schema[0]!), false);
+  assert.equal(isPerPlayer({ kind: 'number', key: 'n', label: 'N', min: 0, max: 1, step: 1, default: 0, perPlayer: true }), true);
+  assert.equal(isPerPlayer({ kind: 'toggle', key: 't', label: 'T', default: false, perPlayer: true } as unknown as OptionField), false);
+});

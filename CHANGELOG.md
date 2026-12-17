@@ -25,3 +25,4 @@ First version.
 - Documentation, CI and release workflow.
 - `game.view` receives the match result as an optional 4th argument, so games can reveal hidden information when a match ends, including by resign.
 
+- `isPerPlayer(field)` is exported, so apps can tell per-player option fields apart without repeating the rule.

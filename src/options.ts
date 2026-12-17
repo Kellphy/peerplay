@@ -15,7 +15,8 @@ export type OptionField =
 export type OptionSchema = OptionField[];
 export type OptionValues = Record<string, OptionValue | Record<PlayerId, OptionValue>>;
 
-function isPerPlayer(field: OptionField): boolean {
+/** True for fields that hold one value per player (`perPlayer` choice or number fields). */
+export function isPerPlayer(field: OptionField): boolean {
   return field.kind !== 'toggle' && field.perPlayer === true;
 }
 
