@@ -75,9 +75,13 @@ const { roomCode, transport, hostSecret } = await openHost(cfg, {
 ```ts
 openHost(cfg: { baseUrl: string }, opts: { rng, hostMode, serverMode, roomCode?, hostSecret?, onError?, onStatus? })
   : Promise<{ roomCode, transport, effectiveMode, hostSecret }>
-createGuestConnector(cfg: { baseUrl: string }, clock: Clock): GuestConnector
+createGuestConnector(cfg: { baseUrl: string }, clock: Clock, opts?: { directTimeoutMs?: number }): GuestConnector
 fetchServerMode(cfg: { baseUrl: string }): Promise<ConnectionMode>
 ```
+
+`directTimeoutMs` (default 4000, `DEFAULT_DIRECT_TIMEOUT_MS`) is how long an `auto` guest waits for the direct link before it also starts the relay; the first one to open wins. A direct dial that fails because the host's PeerJS id is not registered yet (`peer-unavailable`) is retried twice (after 500 ms and 1000 ms) before falling back; other direct errors fall back at once.
+
+Each connected guest seat in `LobbyInfo.seats` and `PlayerSnapshot.seats` carries `transport?: 'direct' | 'relay'`: the link that guest is attached through right now (updated when it reconnects over the other one). It is unset for the host seat, offline seats and in-memory links.
 
 #### Resuming after the host app restarts
 
@@ -110,7 +114,7 @@ The service serves the PeerJS signalling endpoint, the relay and an optional sta
 
 | Mode | Behaviour | Name in the UI |
 | --- | --- | --- |
-| `auto` | Try a direct phone-to-phone link first; fall back to the relay after 10 s. | Auto |
+| `auto` | Try a direct phone-to-phone link first; fall back to the relay after 4 s (`directTimeoutMs`). | Auto |
 | `peered` | Direct phone-to-phone links only (WebRTC). The relay is not used. | Peered |
 | `hosted` | Always relay through the service. | Hosted |
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 - unreleased
+
+Better direct connections.
+
+- Guests retry a direct dial that fails with `peer-unavailable` (host's PeerJS id not registered yet) twice, after 500 ms and 1000 ms, before falling back; other direct errors still fall back at once.
+- `auto` starts the relay after 4 s without a direct link (was 10 s). New `DEFAULT_DIRECT_TIMEOUT_MS` and `createGuestConnector(cfg, clock, { directTimeoutMs })` option.
+- `SeatInfo.transport?: 'direct' | 'relay'` tells the host (and every player's snapshot) which link each connected guest uses.
+
 ## 0.1.0 - unreleased
 
 First version.
