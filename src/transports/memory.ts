@@ -19,6 +19,8 @@ interface End {
   closed: boolean;
   // close() was called locally: later sends are no-ops
   sendClosed: boolean;
+  // silenced: nothing is delivered in either direction and no close fires
+  silenced: boolean;
   fireClose(): void;
 }
 
@@ -28,6 +30,7 @@ function createEnd(peerId: string, onClosed: () => void): End {
     closeCbs: new Set<() => void>(),
     closed: false,
     sendClosed: false,
+    silenced: false,
   } as End;
   end.fireClose = () => {
     if (end.closed) return;
@@ -39,11 +42,11 @@ function createEnd(peerId: string, onClosed: () => void): End {
     peerId,
     kind: 'memory',
     send(msg) {
-      if (end.sendClosed) return;
+      if (end.sendClosed || end.silenced || end.peer.silenced) return;
       const copy = structuredClone(msg);
       const peer = end.peer;
       queueMicrotask(() => {
-        if (!peer.closed) callAll(peer.messageCbs, copy);
+        if (!peer.closed && !peer.silenced) callAll(peer.messageCbs, copy);
       });
     },
     onMessage(cb) {
@@ -70,6 +73,7 @@ export function createMemoryNetwork(): {
   host(roomCode: string): HostTransport;
   guest(): GuestConnector;
   drop(peerId: string): void;
+  silence(peerId: string): void;
 } {
   interface Room {
     channelCbs: Set<(ch: Channel) => void>;
@@ -117,6 +121,13 @@ export function createMemoryNetwork(): {
           return guest.channel;
         },
       };
+    },
+    // Models a dead peer: the channel stays open but delivers nothing and never fires close.
+    silence(peerId) {
+      const conn = connections.get(peerId);
+      if (!conn) return;
+      conn.host.silenced = true;
+      conn.guest.silenced = true;
     },
     // Models abrupt network loss: both ends close immediately and
     // in-flight messages may be lost.

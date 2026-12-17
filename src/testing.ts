@@ -3,7 +3,7 @@ import type { Clock, KeyValueStore } from './types.ts';
 export { createMemoryNetwork } from './transports/memory.ts';
 export type { Clock, KeyValueStore } from './types.ts';
 
-export function createFakeClock(start = 0): Clock & { advance(ms: number): void } {
+export function createFakeClock(start = 0): Clock & { advance(ms: number): void; pending(): number } {
   let time = start;
   let seq = 0;
   const timers = new Map<number, { due: number; cb: () => void }>();
@@ -16,6 +16,7 @@ export function createFakeClock(start = 0): Clock & { advance(ms: number): void 
         timers.delete(id);
       };
     },
+    pending: () => timers.size,
     advance(ms) {
       const target = time + ms;
       try {

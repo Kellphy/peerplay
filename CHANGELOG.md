@@ -7,6 +7,7 @@ First version.
 - Pure `GameDefinition` modules, with options, per-player views, events and an optional turn timer.
 - `HostSession` and `GuestSession` over in-memory, PeerJS (direct) and WebSocket relay transports.
 - Connection modes `auto`, `peered` and `hosted`; the service's mode wins unless it is `auto`.
+- Session heartbeat: guests ping every 5 s and either side treats 15 s of silence as a dead peer on any transport (host marks the seat disconnected and pauses the timer; guest reconnects). Configurable with heartbeatIntervalMs / heartbeatTimeoutMs.
 - Up to 6 seats per room; seat tokens let guests rejoin; a disconnect never ends a match.
 - Host state persists (including remaining timer time) and restores after a restart; `persistNow()` forces a save; `close()` resolves after its final write.
 - Resume on the same room code: the service issues a host secret per room, `openHost` accepts `roomCode` + `hostSecret`, `loadStoredHost` reads the saved secret.
