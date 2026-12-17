@@ -64,20 +64,35 @@ import { openHost, createGuestConnector, fetchServerMode } from 'peerplay/net';
 
 const cfg = { baseUrl: 'https://play.example.com' };
 const serverMode = await fetchServerMode(cfg);
-const { roomCode, transport } = await openHost(cfg, {
+const { roomCode, transport, hostSecret } = await openHost(cfg, {
   rng: createRng(randomSeed()), // both exported from 'peerplay'
   hostMode: 'auto',
   serverMode,
 });
-// pass `transport` to createHostSession; guests use createGuestConnector(cfg, clock)
+// pass `transport` to createHostSession (with `hostSecret`); guests use createGuestConnector(cfg, clock)
 ```
 
 ```ts
-openHost(cfg: { baseUrl: string }, opts: { rng, hostMode, serverMode, onError? })
-  : Promise<{ roomCode, transport, effectiveMode }>
+openHost(cfg: { baseUrl: string }, opts: { rng, hostMode, serverMode, roomCode?, hostSecret?, onError?, onStatus? })
+  : Promise<{ roomCode, transport, effectiveMode, hostSecret }>
 createGuestConnector(cfg: { baseUrl: string }, clock: Clock): GuestConnector
 fetchServerMode(cfg: { baseUrl: string }): Promise<ConnectionMode>
 ```
+
+#### Resuming after the host app restarts
+
+The engine does not list saved rooms: your app remembers the room codes it hosted (for example the last one).
+
+```ts
+const saved = await loadStoredHost(store, savedCode);            // from 'peerplay'
+const { transport } = await openHost(cfg, {
+  rng, hostMode: 'auto', serverMode, roomCode: savedCode, hostSecret: saved?.hostSecret,
+});
+const host = await restoreHostSession({ game, roomCode: savedCode, hostName, transport, store, clock, connectionMode });
+// null: nothing valid was saved; close `transport` and start a new room instead.
+```
+
+With `roomCode`, `openHost` never picks another code: `room_taken` (someone else holds it) and `bad_code` are errors. Guests keep retrying the old code and reclaim their seats with their tokens. The service keeps a room reserved for its host for 3 minutes (`HOST_GRACE_MS`); after that the code is free again and the saved secret still re-opens it unless someone else took it.
 
 The [architecture guide](docs/architecture.md) explains how the pieces fit.
 

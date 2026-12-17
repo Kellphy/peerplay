@@ -26,4 +26,18 @@ A returning guest uses a token stored on their device. If the match has started 
 
 ## The host closed the app
 
-Reopen it: the host restores the match, seats and the remaining timer time from its store. Guests reconnect on their own.
+Reopen it and resume the saved room: the app re-opens the **same room code** with its saved host secret (`openHost` with `roomCode` and `hostSecret`, see the README) and calls `restoreHostSession`. That brings back the match, seats and the remaining timer time; guests reconnect on their own and reclaim their seats. Opening a new room instead gives a new code, and guests cannot follow it.
+
+If the host comes back within 3 minutes (`HOST_GRACE_MS` on the service) the code is still reserved for it. After that, the saved secret still re-opens the code unless another host took it in between (`room_taken`).
+
+## Guests get "no_room"
+
+The service does not know that code: it was mistyped, or the host has been gone longer than the reservation and nobody re-opened it. A first connect with `no_room` does not retry. While the host is merely reconnecting the room answers `hostOnline: false` and guests keep retrying.
+
+## The host gets "room_taken" for its own code
+
+Someone else registered the code after the reservation ended. Start a new room.
+
+## Rematch does not start
+
+Every connected player must vote, and at least the game's minimum number of players must be connected. In a 2-player game with the guest offline, wait for the guest to return.

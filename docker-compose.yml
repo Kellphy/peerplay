@@ -8,6 +8,7 @@ services:
       CONNECTION_MODE: auto
       PORT: "8080"
       STATIC_DIR: /srv/web
+      HOST_GRACE_MS: "180000"
     volumes:
       - ./web:/srv/web:ro
     ports:

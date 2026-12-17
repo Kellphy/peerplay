@@ -125,6 +125,8 @@ Set in `docker-compose.yml` under `environment:`, then `docker compose up -d`.
 - `peered`: direct phone-to-phone only; the relay is not used.
 - `hosted`: always relay through this server.
 
+`HOST_GRACE_MS` (default `180000`, 3 minutes): how long a room stays reserved for its host after the host's connection drops, so the host can reconnect or restart its app and keep the same code.
+
 ## 6. Operations
 
 - Health check: `http://127.0.0.1:8080/healthz` (also used by Docker's `HEALTHCHECK`).
