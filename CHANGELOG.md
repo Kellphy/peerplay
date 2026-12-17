@@ -14,6 +14,7 @@ First version.
 - The service keeps a room reserved for 3 minutes (`HOST_GRACE_MS`) when its host drops; the relay host transport reconnects with backoff and reports `onStatus`.
 - Room takeover protection: re-registering a code needs its secret; PeerJS room ids need a token derived from it.
 - `/api/rooms/:code` returns `{ mode, hostOnline }` (`fetchRoomInfo`); invalid codes get `bad_code`.
+- Rooms record the host's `gameId`; `/api/rooms/:code` returns it.
 - Pre-hello channels expire after 10 s, at most 16 at a time.
 - Rematch needs a vote from every connected seated player, with at least `minPlayers` connected.
 - Host errors are isolated and reported through the optional `onError`.

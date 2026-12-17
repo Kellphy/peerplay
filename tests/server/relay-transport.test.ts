@@ -144,6 +144,24 @@ test('fetchRoomInfo rejects failed on a malformed room body', async () => {
   }
 });
 
+test('fetchRoomInfo returns gameId', async () => {
+  const { cfg } = await start();
+  const host = await createRelayHost(cfg, 'ABCD23', 'auto', { gameId: 'duma' });
+  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true, gameId: 'duma' });
+  host.close();
+});
+
+test('fetchRoomInfo drops an invalid gameId', async () => {
+  const srv = httpServer((_req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ mode: 'auto', hostOnline: true, gameId: 'Bad Id!' }));
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const cfg = { baseUrl: `http://127.0.0.1:${(srv.address() as AddressInfo).port}` };
+  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true });
+  await new Promise<void>((r) => srv.close(() => r()));
+});
+
 test('unreachable server rejects failed', async () => {
   const cfg = { baseUrl: 'http://127.0.0.1:1' };
   await assert.rejects(createRelayHost(cfg, 'ABCD23', 'auto'), { message: 'failed' });

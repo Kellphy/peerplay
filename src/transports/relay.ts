@@ -1,5 +1,6 @@
 import type { ConnectionMode } from '../protocol.ts';
 import { createReconnectScheduler } from '../reconnect.ts';
+import { isGameId } from '../relay-protocol.ts';
 import type { ClientToServer, RoomInfo, ServerToGuest, ServerToHost } from '../relay-protocol.ts';
 import { systemClock } from '../transport.ts';
 import type { Channel, GuestConnector, HostTransport, NetConfig } from '../transport.ts';
@@ -13,6 +14,8 @@ export interface RelayHostOptions {
   clock?: Clock;
   /** The room's host secret from an earlier session; without it the server issues a new one. */
   secret?: string;
+  /** The game this room plays; sent on every (re)join so the room lookup can return it. */
+  gameId?: string;
   onStatus?: (s: RelayHostStatus) => void;
   /** Called when the transport gives up (e.g. `room_taken` after the grace period ended). */
   onError?: (err: unknown) => void;
@@ -170,9 +173,11 @@ export function createRelayHost(
         scheduler.trigger();
       }
 
-      sock.onopen = () => sendFrame(sock, secret === undefined
-        ? { t: 'join', room: roomCode, role: 'host', mode }
-        : { t: 'join', room: roomCode, role: 'host', mode, secret });
+      sock.onopen = () => sendFrame(sock, {
+        t: 'join', room: roomCode, role: 'host', mode,
+        ...(secret === undefined ? {} : { secret }),
+        ...(opts.gameId === undefined ? {} : { gameId: opts.gameId }),
+      });
       sock.onmessage = (e) => {
         if (ended) return;
         const f = parse<ServerToHost>(e.data);
@@ -282,10 +287,10 @@ export async function fetchRoomInfo(cfg: NetConfig, roomCode: string): Promise<R
   } catch {
     throw new Error('failed');
   }
-  const { mode, hostOnline } = body ?? {};
+  const { mode, hostOnline, gameId } = body ?? {};
   if ((mode !== 'auto' && mode !== 'peered' && mode !== 'hosted') || typeof hostOnline !== 'boolean') {
     throw new Error('failed');
   }
-  return { mode, hostOnline };
+  return isGameId(gameId) ? { mode, hostOnline, gameId } : { mode, hostOnline };
 }
 

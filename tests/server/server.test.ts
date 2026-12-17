@@ -252,6 +252,51 @@ test('host with the secret replaces a still-open host socket', async () => {
   assert.deepEqual(await h2.next(), { t: 'guest-joined', clientId: 'g1' });
 });
 
+const roomInfo = async (http: string) => (await fetch(`${http}/api/rooms/ABCD23`)).json();
+
+test('room info includes the host\'s game id', async () => {
+  const s = await start('auto');
+  const h = await connect(s.ws, { t: 'join', room: 'ABCD23', role: 'host', mode: 'auto', gameId: 'duma' });
+  await joinedSecret(h);
+  assert.deepEqual(await roomInfo(s.http), { mode: 'auto', hostOnline: true, gameId: 'duma' });
+});
+
+test('reserved room keeps its game id', async () => {
+  const s = await start('auto');
+  const h = await connect(s.ws, { t: 'join', room: 'ABCD23', role: 'host', mode: 'auto', gameId: 'duma' });
+  await joinedSecret(h);
+  h.ws.close();
+  await h.waitClosed();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(await roomInfo(s.http), { mode: 'auto', hostOnline: false, gameId: 'duma' });
+});
+
+test('host without game id → no gameId field', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  await joinedSecret(h);
+  assert.deepEqual(await roomInfo(s.http), { mode: 'auto', hostOnline: true });
+});
+
+test('invalid game id is ignored', async () => {
+  const s = await start('auto');
+  const h = await connect(s.ws, { t: 'join', room: 'ABCD23', role: 'host', mode: 'auto', gameId: 'Bad Id!' });
+  await joinedSecret(h);
+  assert.deepEqual(await roomInfo(s.http), { mode: 'auto', hostOnline: true });
+});
+
+test('re-join with the secret updates the game id when given and keeps it when omitted', async () => {
+  const s = await start('auto');
+  const h = await connect(s.ws, { t: 'join', room: 'ABCD23', role: 'host', mode: 'auto', gameId: 'duma' });
+  const secret = await joinedSecret(h);
+  const h2 = await connect(s.ws, { t: 'join', room: 'ABCD23', role: 'host', mode: 'auto', secret, gameId: 'other-game' });
+  assert.deepEqual(await h2.next(), { t: 'joined', secret });
+  assert.deepEqual(await roomInfo(s.http), { mode: 'auto', hostOnline: true, gameId: 'other-game' });
+  const h3 = await host(s.ws, 'auto', 'ABCD23', secret);
+  assert.deepEqual(await h3.next(), { t: 'joined', secret });
+  assert.deepEqual(await roomInfo(s.http), { mode: 'auto', hostOnline: true, gameId: 'other-game' });
+});
+
 test('a free code accepts a host-provided secret', async () => {
   const s = await start('auto');
   const h = await host(s.ws, 'auto', 'ABCD23', 'my-saved-secret-1234');

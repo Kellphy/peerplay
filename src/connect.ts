@@ -20,6 +20,8 @@ export interface OpenHostOptions {
   roomCode?: string;
   /** The host secret saved with `roomCode`. */
   hostSecret?: string;
+  /** The game this room plays; the service returns it from the room lookup. */
+  gameId?: string;
   onError?: (err: unknown) => void;
   onStatus?: (s: RelayHostStatus) => void;
 }
@@ -35,7 +37,7 @@ export async function openHost(
     let relay: RelayHostTransport;
     try {
       relay = await createRelayHost(cfg, roomCode, opts.hostMode, {
-        secret: opts.hostSecret, onError: opts.onError, onStatus: opts.onStatus,
+        secret: opts.hostSecret, gameId: opts.gameId, onError: opts.onError, onStatus: opts.onStatus,
       });
     } catch (e) {
       if (e instanceof Error && e.message === 'room_taken' && opts.roomCode === undefined) continue;

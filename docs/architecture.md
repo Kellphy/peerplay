@@ -75,8 +75,8 @@ The service relays frames between a room's host and guests. Frames over 64 KiB a
 
 | Endpoint / frame | Meaning |
 | --- | --- |
-| `GET /api/rooms/:code` | `200 { mode, hostOnline }` while the room exists or is reserved; `404` otherwise. |
-| host `{ t: 'join', room, role: 'host', mode, secret? }` | Registers or re-opens a room; answered `{ t: 'joined', secret }` or `{ t: 'error', reason: 'room_taken' \| 'bad_code' }`. |
+| `GET /api/rooms/:code` | `200 { mode, hostOnline, gameId? }` while the room exists or is reserved; `404` otherwise. |
+| host `{ t: 'join', room, role: 'host', mode, secret?, gameId? }` | Registers or re-opens a room; answered `{ t: 'joined', secret }` or `{ t: 'error', reason: 'room_taken' \| 'bad_code' }`. |
 | guest `{ t: 'join', room, role: 'guest', clientId }` | Answered `{ t: 'joined' }` or `error` with `no_room`, `relay_disabled`, `host_away` or `bad_code`. |
 | `{ t: 'host-away' }` | Sent to relay guests when the host's socket drops; the guest socket is then closed. |
 

@@ -1,7 +1,7 @@
 import type { ConnectionMode } from './protocol.ts';
 
 export type JoinFrame =
-  | { t: 'join'; room: string; role: 'host'; mode: ConnectionMode; secret?: string }
+  | { t: 'join'; room: string; role: 'host'; mode: ConnectionMode; secret?: string; gameId?: string }
   | { t: 'join'; room: string; role: 'guest'; clientId: string };
 
 /** kick: host asks the server to close that guest's socket (used when the host closes a channel). */
@@ -28,6 +28,12 @@ export type ServerToGuest =
 export interface RoomInfo {
   mode: ConnectionMode;
   hostOnline: boolean;
+  gameId?: string;
+}
+
+/** A game id names the game a room plays: lowercase letters, digits and dashes. */
+export function isGameId(v: unknown): v is string {
+  return typeof v === 'string' && /^[a-z0-9-]{1,32}$/.test(v);
 }
 
 /** The server's mode wins unless it is `auto`. */

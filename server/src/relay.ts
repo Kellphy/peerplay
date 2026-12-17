@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { effectiveMode } from '../../src/relay-protocol.ts';
+import { effectiveMode, isGameId } from '../../src/relay-protocol.ts';
 import type { RoomInfo } from '../../src/relay-protocol.ts';
 import { normalizeRoomCode } from '../../src/roomcode.ts';
 import type { ConnectionMode } from '../../src/protocol.ts';
@@ -15,6 +15,7 @@ interface Room {
   hostMode: ConnectionMode;
   secret: string;
   peerToken: string;
+  gameId: string | null;
   guests: Map<string, WebSocket>;
   cancelGrace: (() => void) | null;
 }
@@ -128,13 +129,15 @@ export function createRelay(serverMode: ConnectionMode, heartbeatMs = 30_000, ho
           const old = room.host;
           room.host = ws;
           room.hostMode = frame.mode;
+          if (isGameId(frame.gameId)) room.gameId = frame.gameId;
           if (old) {
             evictGuests(room);
             old.close();
           }
         } else {
           const secret = isSecret(frame.secret) ? frame.secret : randomUUID();
-          room = { host: ws, hostMode: frame.mode, secret, peerToken: sha256Hex(secret), guests: new Map(), cancelGrace: null };
+          room = { host: ws, hostMode: frame.mode, secret, peerToken: sha256Hex(secret),
+            gameId: isGameId(frame.gameId) ? frame.gameId : null, guests: new Map(), cancelGrace: null };
           rooms.set(code, room);
         }
         const r = room;
@@ -191,7 +194,10 @@ export function createRelay(serverMode: ConnectionMode, heartbeatMs = 30_000, ho
     wss,
     roomInfo(input) {
       const room = lookup(input);
-      return room ? { mode: effectiveMode(serverMode, room.hostMode), hostOnline: room.host !== null } : null;
+      if (!room) return null;
+      const info: RoomInfo = { mode: effectiveMode(serverMode, room.hostMode), hostOnline: room.host !== null };
+      if (room.gameId !== null) info.gameId = room.gameId;
+      return info;
     },
     peerTokenMatches(input, token) {
       const room = lookup(input);
