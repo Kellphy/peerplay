@@ -16,17 +16,8 @@ export function connectWithFallback(opts: {
   return new Promise<Channel>((resolve, reject) => {
     let settled = false;
     let relayStarted = false;
-    let directFailed = false;
-    let relayError: Error | null = null;
     const cancelTimer = clock.setTimer(opts.directTimeoutMs ?? 10_000, () => startRelay());
 
-    const maybeReject = () => {
-      if (!settled && directFailed && relayError) {
-        settled = true;
-        cancelTimer();
-        reject(relayError);
-      }
-    };
     function startRelay() {
       if (relayStarted || settled) return;
       relayStarted = true;
@@ -41,8 +32,10 @@ export function connectWithFallback(opts: {
           resolve(ch);
         },
         (e) => {
-          relayError = e instanceof Error ? e : new Error('failed');
-          maybeReject();
+          if (settled) return;
+          settled = true;
+          cancelTimer();
+          reject(e instanceof Error ? e : new Error('failed'));
         },
       );
     }
@@ -58,9 +51,7 @@ export function connectWithFallback(opts: {
         resolve(ch);
       },
       () => {
-        directFailed = true;
         startRelay();
-        maybeReject();
       },
     );
   });
@@ -77,3 +68,4 @@ export function mergeHostTransports(...transports: HostTransport[]): HostTranspo
     },
   };
 }
+

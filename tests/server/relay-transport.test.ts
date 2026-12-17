@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../../server/src/app.ts';
 import { createRelayHost, createRelayConnector, fetchRoomMode } from '../../src/transports/relay.ts';
+import { createServer } from 'node:net';
+import { createFakeClock } from '../../src/testing.ts';
 import type { Channel } from '../../src/transport.ts';
 
 const apps: ReturnType<typeof createApp>[] = [];
@@ -50,8 +52,19 @@ test('second host gets room_taken', async () => {
   host.close();
 });
 
+test('host rejects timeout when the server never answers joined', async () => {
+  const silent = createServer(() => {});
+  await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+  const clock = createFakeClock();
+  const p = createRelayHost({ baseUrl: `http://127.0.0.1:${(silent.address() as AddressInfo).port}` }, 'ABCD23', 'auto', clock);
+  clock.advance(10000);
+  await assert.rejects(p, { message: 'timeout' });
+  silent.close();
+});
+
 test('unreachable server rejects failed', async () => {
   const cfg = { baseUrl: 'http://127.0.0.1:1' };
   await assert.rejects(createRelayHost(cfg, 'ABCD23', 'auto'), { message: 'failed' });
   await assert.rejects(fetchRoomMode(cfg, 'ABCD23'), { message: 'failed' });
 });
+

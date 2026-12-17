@@ -84,16 +84,20 @@ class RelayChannel implements Channel {
   }
 }
 
-export function createRelayHost(cfg: NetConfig, roomCode: string, mode: ConnectionMode): Promise<HostTransport> {
+/** Channels are unbuffered: attach onMessage/onClose synchronously in onChannel, or right after connect() resolves. */
+export function createRelayHost(cfg: NetConfig, roomCode: string, mode: ConnectionMode, clock: Clock = systemClock): Promise<HostTransport> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl(cfg));
     const channels = new Map<string, RelayChannel>();
     const cbs = new Set<(ch: Channel) => void>();
     let joined = false;
     let settled = false;
+    const cancelTimer = clock.setTimer(JOIN_TIMEOUT_MS, () => fail(new Error('timeout')));
     const fail = (e: Error) => {
       if (settled) return;
       settled = true;
+      cancelTimer();
+      ws.close();
       reject(e);
     };
     const transport: HostTransport = {
@@ -111,7 +115,9 @@ export function createRelayHost(cfg: NetConfig, roomCode: string, mode: Connecti
       if (!f) return;
       if (f.t === 'joined') {
         joined = true;
+        if (settled) return;
         settled = true;
+        cancelTimer();
         resolve(transport);
       } else if (f.t === 'error') {
         fail(new Error(f.reason));
@@ -142,6 +148,7 @@ export function createRelayHost(cfg: NetConfig, roomCode: string, mode: Connecti
   });
 }
 
+/** Channels are unbuffered: attach onMessage/onClose right after connect() resolves. */
 export function createRelayConnector(cfg: NetConfig, clock: Clock = systemClock): GuestConnector {
   return {
     connect(roomCode) {
@@ -161,6 +168,7 @@ export function createRelayConnector(cfg: NetConfig, clock: Clock = systemClock)
           if (settled) return;
           settled = true;
           cancelTimer();
+          ws.close();
           reject(e);
         };
         ws.onopen = () => sendFrame(ws, { t: 'join', room: roomCode, role: 'guest', clientId });
@@ -208,3 +216,4 @@ export async function fetchRoomMode(cfg: NetConfig, roomCode: string): Promise<C
     throw new Error('failed');
   }
 }
+

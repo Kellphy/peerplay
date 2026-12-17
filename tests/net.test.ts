@@ -82,3 +82,10 @@ test('mergeHostTransports fans in channels and closes all', () => {
   merged.close();
   assert.ok(a.isClosed() && b.isClosed());
 });
+
+test('auto rejects with the relay error when relay fails while direct never settles', async () => {
+  const clock = createFakeClock();
+  const p = connectWithFallback({ mode: 'auto', clock, direct: () => new Promise<Channel>(() => {}), relay: () => Promise.reject(new Error('no_room')) });
+  clock.advance(10000);
+  await assert.rejects(p, { message: 'no_room' });
+});
