@@ -1,0 +1,33 @@
+{
+  "name": "peerplay",
+  "version": "0.1.0",
+  "description": "A small TypeScript engine for phone-to-phone turn-based games.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts",
+    "./net": "./src/connect.ts"
+  },
+  "files": [
+    "src",
+    "examples",
+    "assets",
+    "docs/*.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "test": "node --test \"tests/*.test.ts\" && node --test --test-force-exit \"tests/server/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.0",
+    "@types/node": "^26",
+    "@types/ws": "^8.5.0",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "peerjs": "^1.5.5"
+  }
+}

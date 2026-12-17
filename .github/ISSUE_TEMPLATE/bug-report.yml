@@ -1,0 +1,27 @@
+name: Bug report
+description: Show where peerplay behaves differently from what you expected.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Replace private hosts, tokens and room codes with fictional values. For sensitive reports, follow the [security policy](https://github.com/Kellphy/peerplay/security/policy).
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include peerplay version, runtime (Node or browser and version), OS and connection mode (Auto, Peered or Hosted).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include the game, how many players joined and what each did.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you see, and what did you expect?
+    validations:
+      required: true

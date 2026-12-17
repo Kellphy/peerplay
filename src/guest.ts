@@ -1,0 +1,232 @@
+import { PROTOCOL_VERSION, parseHostMessage } from './protocol.ts';
+import type { LobbyInfo, PlayerSnapshot } from './protocol.ts';
+import type { Channel, GuestConnector } from './transport.ts';
+import type { Clock, GameEvent, KeyValueStore, PlayerId } from './types.ts';
+
+export interface GuestConfig {
+  connector: GuestConnector;
+  roomCode: string;
+  name: string;
+  game: { id: string; version: number };
+  store: KeyValueStore;
+  clock: Clock;
+  retryDelaysMs?: number[];
+}
+
+export type GuestConnection = 'connecting' | 'peered' | 'hosted' | 'disconnected';
+export type GuestEvent = 'lobby' | 'update' | 'rejected' | 'presence' | 'connection' | 'refused';
+
+export interface GuestSession {
+  connect(): Promise<{ ok: true; seat: PlayerId } | { ok: false; reason: string }>;
+  move(name: string, args?: unknown): void;
+  presence(data: unknown): void;
+  rematch(): void;
+  lobby(): LobbyInfo | null;
+  snapshot(): PlayerSnapshot | null;
+  connection(): GuestConnection;
+  on(event: GuestEvent, cb: (...args: any[]) => void): () => void;
+  close(): void;
+}
+
+const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 5000, 10000];
+const MAX_RETRY_DELAY_MS = 10000;
+const WELCOME_TIMEOUT_MS = 10000;
+
+export function createGuestSession(cfg: GuestConfig): GuestSession {
+  const delays = cfg.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const tokenKey = `peerplay:guest:${cfg.roomCode.toUpperCase()}`;
+  const listeners = new Map<GuestEvent, Set<(...args: any[]) => void>>();
+
+  let state: GuestConnection = 'connecting';
+  let channel: Channel | null = null;
+  let channelOffs: Array<() => void> = [];
+  let lobbyInfo: LobbyInfo | null = null;
+  let snap: PlayerSnapshot | null = null;
+  let welcomed = false;
+  let stopped = false;
+  let retryIndex = 0;
+  let cancelRetry: (() => void) | null = null;
+  let cancelWelcomeTimer: (() => void) | null = null;
+  let pendingConnect: Promise<{ ok: true; seat: PlayerId } | { ok: false; reason: string }> | null = null;
+  let settle: ((r: { ok: true; seat: PlayerId } | { ok: false; reason: string }) => void) | null = null;
+
+  function emit(event: GuestEvent, ...args: unknown[]): void {
+    for (const cb of [...(listeners.get(event) ?? [])]) {
+      try { cb(...args); } catch { /* listener errors must not break the session */ }
+    }
+  }
+
+  function setState(next: GuestConnection): void {
+    if (state === next) return;
+    state = next;
+    emit('connection', next);
+  }
+
+  function resolveConnect(r: { ok: true; seat: PlayerId } | { ok: false; reason: string }): void {
+    const s = settle;
+    settle = null;
+    pendingConnect = null;
+    s?.(r);
+  }
+
+  function clearWelcomeTimer(): void {
+    cancelWelcomeTimer?.();
+    cancelWelcomeTimer = null;
+  }
+
+  function detach(): void {
+    clearWelcomeTimer();
+    for (const off of channelOffs) off();
+    channelOffs = [];
+    channel = null;
+  }
+
+  function scheduleRetry(): void {
+    if (stopped) return;
+    const ms = delays[Math.min(retryIndex, delays.length - 1)] ?? MAX_RETRY_DELAY_MS;
+    retryIndex++;
+    cancelRetry = cfg.clock.setTimer(ms, () => {
+      cancelRetry = null;
+      void attempt();
+    });
+  }
+
+  function onDropped(): void {
+    detach();
+    if (stopped) return;
+    if (!welcomed) {
+      setState('disconnected');
+      return resolveConnect({ ok: false, reason: 'closed' });
+    }
+    setState('disconnected');
+    scheduleRetry();
+  }
+
+  function handle(ch: Channel, raw: unknown): void {
+    if (ch !== channel || stopped) return;
+    const m = parseHostMessage(raw);
+    if (!m) return;
+    switch (m.t) {
+      case 'welcome':
+        clearWelcomeTimer();
+        welcomed = true;
+        retryIndex = 0;
+        lobbyInfo = m.lobby;
+        // best-effort: a failed write only costs the seat reclaim after an app restart
+        void cfg.store.set(tokenKey, m.token).catch(() => {});
+        setState(ch.kind === 'relay' ? 'hosted' : 'peered');
+        emit('lobby', m.lobby);
+        resolveConnect({ ok: true, seat: m.seat });
+        return;
+      case 'refused':
+        stopped = true;
+        detach();
+        ch.close();
+        setState('disconnected');
+        emit('refused', m.reason);
+        resolveConnect({ ok: false, reason: m.reason });
+        return;
+      case 'lobby':
+        lobbyInfo = m.lobby;
+        emit('lobby', m.lobby);
+        return;
+      case 'update':
+        snap = m.snapshot;
+        emit('update', m.snapshot, m.events as GameEvent[]);
+        return;
+      case 'rejected':
+        emit('rejected', m.code);
+        return;
+      case 'presence':
+        emit('presence', m.from, m.data);
+        return;
+      case 'pong':
+        return;
+    }
+  }
+
+  async function attempt(): Promise<void> {
+    if (stopped) return;
+    let ch: Channel;
+    let token: string | null = null;
+    try {
+      token = await cfg.store.get(tokenKey);
+    } catch { /* no stored token: join as a new player */ }
+    try {
+      if (stopped) return;
+      ch = await cfg.connector.connect(cfg.roomCode);
+    } catch (err) {
+      if (stopped) return;
+      if (!welcomed) {
+        setState('disconnected');
+        return resolveConnect({ ok: false, reason: err instanceof Error ? err.message : String(err) });
+      }
+      return scheduleRetry();
+    }
+    if (stopped) return ch.close();
+    channel = ch;
+    channelOffs = [ch.onMessage((raw) => handle(ch, raw)), ch.onClose(() => {
+      if (ch === channel) onDropped();
+    })];
+    cancelWelcomeTimer = cfg.clock.setTimer(WELCOME_TIMEOUT_MS, () => {
+      cancelWelcomeTimer = null;
+      if (ch !== channel || stopped) return;
+      detach();
+      ch.close();
+      if (!welcomed) {
+        setState('disconnected');
+        return resolveConnect({ ok: false, reason: 'timeout' });
+      }
+      scheduleRetry();
+    });
+    ch.send(token === null
+      ? { t: 'hello', protocol: PROTOCOL_VERSION, gameId: cfg.game.id, gameVersion: cfg.game.version, name: cfg.name }
+      : { t: 'hello', protocol: PROTOCOL_VERSION, gameId: cfg.game.id, gameVersion: cfg.game.version, name: cfg.name, token });
+  }
+
+  const isUp = () => !stopped && (state === 'peered' || state === 'hosted') && channel !== null;
+
+  return {
+    connect() {
+      if (stopped) return Promise.resolve({ ok: false, reason: 'closed' });
+      if (pendingConnect) return pendingConnect;
+      pendingConnect = new Promise((resolve) => {
+        settle = resolve;
+        void attempt();
+      });
+      return pendingConnect;
+    },
+    move(name, args) {
+      if (!isUp() || !snap) return;
+      channel!.send(args === undefined
+        ? { t: 'move', name, turnSeq: snap.turnSeq }
+        : { t: 'move', name, args, turnSeq: snap.turnSeq });
+    },
+    presence(data) {
+      if (isUp()) channel!.send({ t: 'presence', data });
+    },
+    rematch() {
+      if (isUp()) channel!.send({ t: 'rematch' });
+    },
+    lobby: () => lobbyInfo,
+    snapshot: () => snap,
+    connection: () => state,
+    on(event, cb) {
+      let set = listeners.get(event);
+      if (!set) listeners.set(event, set = new Set());
+      set.add(cb);
+      return () => set.delete(cb);
+    },
+    close() {
+      if (stopped) return;
+      stopped = true;
+      cancelRetry?.();
+      cancelRetry = null;
+      const ch = channel;
+      detach();
+      ch?.close();
+      setState('disconnected');
+      resolveConnect({ ok: false, reason: 'closed' });
+    },
+  };
+}

@@ -1,0 +1,125 @@
+# peerplay
+
+**Turn-based multiplayer games, phone to phone.** The host's device runs the game; a tiny service only introduces players.
+
+[![Version 0.1.0](assets/version.svg)](CHANGELOG.md) [![MIT license](assets/license.svg)](LICENSE)
+
+[Quick start](#quick-start) · [Connection modes](#connection-modes) · [Guides](#guides)
+
+A game is a pure TypeScript module. One phone hosts: it owns the authoritative match state, validates every move and sends each player only their own view. Other phones join with a six-character room code. The service never sees game logic and keeps no database.
+
+- Up to 6 seats per room (a game may allow fewer). The host is always `p0`; guests get `p1`, `p2`, … in join order.
+- A disconnect never ends a match and never awards a win. The turn timer pauses while any seated player is away, and players can rejoin their seat.
+- If the host app is closed mid-match, the match, seats and remaining timer time come back when it is reopened.
+- No test framework or build step: Node 24 runs the TypeScript directly.
+
+## Quick start
+
+### 1. Define a game
+
+A game is a plain object: `setup`, `moves`, `view`, `currentPlayers`, `result`. [Tic-tac-toe](examples/tic-tac-toe.ts) is the complete example, walked through in [Writing a game](docs/writing-a-game.md).
+
+### 2. Host and join
+
+`peerplay/testing` provides an in-memory network, a fake clock and a memory store, so a whole match runs in one process:
+
+```ts
+import { createHostSession, createGuestSession } from 'peerplay';
+import { createMemoryNetwork, createFakeClock, createMemoryStore, flush } from 'peerplay/testing';
+import { ticTacToe } from './examples/tic-tac-toe.ts'; // from a clone of the repo
+
+const net = createMemoryNetwork();
+const clock = createFakeClock();
+
+const host = createHostSession({
+  game: ticTacToe,
+  roomCode: 'ABC234',
+  hostName: 'Ann',
+  transport: net.host('ABC234'),
+  store: createMemoryStore(),
+  clock,
+  connectionMode: 'auto',
+});
+
+const guest = createGuestSession({
+  connector: net.guest(),
+  roomCode: 'ABC234',
+  name: 'Bo',
+  game: { id: ticTacToe.id, version: ticTacToe.version },
+  store: createMemoryStore(),
+  clock,
+});
+
+await guest.connect();          // { ok: true, seat: 'p1' }
+host.start();
+host.move('place', { cell: 4 }); // the host plays as p0
+await flush();                   // messages travel asynchronously
+guest.move('place', { cell: 0 });
+```
+
+For real phones, import from `peerplay/net` (browser only; it loads PeerJS):
+
+```ts
+import { openHost, createGuestConnector, fetchServerMode } from 'peerplay/net';
+
+const cfg = { baseUrl: 'https://play.example.com' };
+const serverMode = await fetchServerMode(cfg);
+const { roomCode, transport, hostSecret } = await openHost(cfg, {
+  rng: createRng(randomSeed()), // both exported from 'peerplay'
+  hostMode: 'auto',
+  serverMode,
+});
+// pass `transport` to createHostSession (with `hostSecret`); guests use createGuestConnector(cfg, clock)
+```
+
+```ts
+openHost(cfg: { baseUrl: string }, opts: { rng, hostMode, serverMode, roomCode?, hostSecret?, onError?, onStatus? })
+  : Promise<{ roomCode, transport, effectiveMode, hostSecret }>
+createGuestConnector(cfg: { baseUrl: string }, clock: Clock): GuestConnector
+fetchServerMode(cfg: { baseUrl: string }): Promise<ConnectionMode>
+```
+
+#### Resuming after the host app restarts
+
+The engine does not list saved rooms: your app remembers the room codes it hosted (for example the last one).
+
+```ts
+const saved = await loadStoredHost(store, savedCode);            // from 'peerplay'
+const { transport } = await openHost(cfg, {
+  rng, hostMode: 'auto', serverMode, roomCode: savedCode, hostSecret: saved?.hostSecret,
+});
+const host = await restoreHostSession({ game, roomCode: savedCode, hostName, transport, store, clock, connectionMode });
+// null: nothing valid was saved; close `transport` and start a new room instead.
+```
+
+With `roomCode`, `openHost` never picks another code: `room_taken` (someone else holds it) and `bad_code` are errors. Guests keep retrying the old code and reclaim their seats with their tokens. The service keeps a room reserved for its host for 3 minutes (`HOST_GRACE_MS`); after that the code is free again and the saved secret still re-opens it unless someone else took it.
+
+The [architecture guide](docs/architecture.md) explains how the pieces fit.
+
+### 3. Run the service
+
+```sh
+mkdir -p web
+docker compose up -d --build
+curl http://127.0.0.1:8080/healthz   # prints: ok
+```
+
+The service serves the PeerJS signalling endpoint, the relay and an optional static web build from `./web`. Set `CONNECTION_MODE` in `docker-compose.yml`. For a self-hosting walkthrough (for example on a Raspberry Pi behind a tunnel), see [Self-hosting setup](docs/pi-setup.md).
+
+## Connection modes
+
+| Mode | Behaviour | Name in the UI |
+| --- | --- | --- |
+| `auto` | Try a direct phone-to-phone link first; fall back to the relay after 10 s. | Auto |
+| `peered` | Direct phone-to-phone links only (WebRTC). The relay is not used. | Peered |
+| `hosted` | Always relay through the service. | Hosted |
+
+The service's `CONNECTION_MODE` wins over the host's choice unless it is `auto`; then the host's choice applies. Direct links use public STUN only, no TURN. Some mobile networks block them, so keep `auto` or `hosted` available.
+
+## Guides
+
+[Writing a game](docs/writing-a-game.md) · [How it works](docs/architecture.md) · [Self-hosting setup](docs/pi-setup.md) · [Troubleshooting](docs/troubleshooting.md) · [Roadmap](docs/roadmap.md)
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
+
+[Changelog](CHANGELOG.md) · [MIT license](LICENSE)

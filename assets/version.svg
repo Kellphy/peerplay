@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="73" height="22" viewBox="0 0 73 22" role="img" aria-labelledby="title">
+  <title id="title">Version 0.1.0</title>
+  <rect width="73" height="22" rx="5" fill="#1a2844"/>
+  <path d="M7 5.5h6l6 6-5.5 5.5L7 10.5z" fill="none" stroke="#7aa2f7" stroke-width="1.5" stroke-linejoin="round"/>
+  <circle cx="10.5" cy="9" r="1" fill="#7aa2f7"/>
+  <text x="46" y="15.5" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" font-weight="bold" fill="#e0eaff">v0.1.0</text>
+</svg>

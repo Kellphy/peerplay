@@ -1,0 +1,80 @@
+# How it works
+
+## The pieces
+
+- **Game**: a pure `GameDefinition` ([guide](writing-a-game.md)). No networking, no clocks.
+- **Match** (`src/match.ts`): applies moves and timeouts to the state, tracks `turnSeq`, builds per-player views.
+- **HostSession** (`src/host.ts`): runs on the host's phone. It owns the single authoritative match, the seats, the timer and persistence.
+- **GuestSession** (`src/guest.ts`): runs on every other phone. It sends intents and shows the snapshots it receives.
+- **Transports** behind a small `Channel` interface: in-memory (`peerplay/testing`), PeerJS/WebRTC (direct) and a WebSocket relay.
+- **Service** (`server/`): Express, PeerServer for signalling and a `ws` relay. It has no game logic and no database.
+
+## Packages
+
+| Import | What |
+| --- | --- |
+| `peerplay` | Engine, sessions, protocol and relay transport. Safe in Node and tests. |
+| `peerplay/net` | `openHost`, `createGuestConnector`, `fetchServerMode`. Browser only: it loads PeerJS. |
+| `peerplay/testing` | Memory network, fake clock, memory store, `flush`. |
+
+Only `src/transports/peerjs.ts` imports PeerJS.
+
+## Seats and trust
+
+The host is always `p0`; guests get `p1`, `p2`, … in join order, at most 6 seats in total. Each seat has a secret token. A guest stores it and sends it on reconnect to reclaim the seat. A stranger without a token is refused once the match starts (`match_started`); a full room refuses with `room_full`. Guests cannot cheat: the host validates every move and sends each player only `view(state, viewer)`.
+
+Messages are validated on arrival. Garbage, wrong types and guest messages over 64 KiB are dropped, and the host keeps running. Exceptions in game code, listeners or transports are isolated and reported through the optional `onError`.
+
+## Moves and `turnSeq`
+
+Each snapshot carries a `turnSeq`; a guest's move carries the one it saw. A re-sent move after a reconnect or a double tap is rejected as `stale`, so it applies once.
+
+## Connections
+
+| Mode | Behaviour |
+| --- | --- |
+| `auto` | Try a direct link; after 10 s fall back to the relay. |
+| `peered` | Direct links only. |
+| `hosted` | Relay only. |
+
+The service has its own mode (`CONNECTION_MODE`). It wins unless it is `auto`, in which case the host's choice applies. Guests ask the service which mode a room uses before connecting.
+
+Direct links use public STUN only (`stun:stun.l.google.com:19302`, `stun:stun.cloudflare.com:3478`). There is no TURN, and PeerJS's default config (which includes a public TURN) is not used.
+
+Room codes have 6 characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789`. If two hosts pick the same code, the second one gets a fresh code (unless it asked for a specific code with `openHost({ roomCode })`, which fails with `room_taken`). A code that is not valid is answered with `bad_code`.
+
+### Room ownership
+
+The first host to register a code gets a random **host secret** from the service (`openHost` returns it as `hostSecret`; `HostSession` saves it in its record when given `hostSecret`). Only a host that presents the secret can register that code again, so a stranger cannot take over a room and collect the seat tokens guests send on reconnect. The PeerJS id `peerplay-<CODE>` is guarded the same way: the host connects to the signalling server with `token = SHA-256 hex of the secret`, and the service refuses that id with any other token, or when no relay room with that code exists. Guests use random PeerJS ids and are not checked.
+
+### Staying connected
+
+- A guest waits up to 10 s for the host's welcome, then gives up on that attempt.
+- After the first welcome, a dropped guest reconnects automatically with backoff (1 s, 2 s, 5 s, then every 10 s) and reclaims its seat with its token.
+- The host's relay socket is its room registration in every mode. If it drops, the service keeps the room **reserved** for 3 minutes (`HOST_GRACE_MS`): `/api/rooms/:code` answers `{ mode, hostOnline: false }`, connected relay guests get `host-away` and are disconnected, and new guest joins get `host_away`. Guests treat that as a normal drop and keep retrying. The host's relay transport reconnects with backoff (0, 1, 2, 5, then every 10 s) using its secret and reports `onStatus('reconnecting' | 'online')`. If the reservation ended and someone else took the code, it calls `onError(Error('room_taken'))` and stops.
+- The host's PeerJS connection to the signalling server reconnects with backoff too.
+- A guest's first connect to a code the service does not know fails with `no_room` and does not retry (the code was mistyped or the room is gone).
+- The host closes channels that do not send `hello` within 10 s, and keeps at most 16 of them waiting (the oldest is closed first).
+
+## Disconnects, timer, persistence
+
+A disconnect never ends a match and never awards a win. While any seated player is disconnected the turn timer pauses; it resumes with the same remaining time. Before a match starts, a guest who leaves simply gives up the seat.
+
+The host saves its state through a `KeyValueStore` after each change, on a 2 s interval while a timer runs, on `persistNow()` and on `close()` (which returns a promise that resolves after that final write). `restoreHostSession` brings back the match, seats, tokens and the timer's **remaining** time.
+
+To resume after the host app restarts, the app needs the same room code and its host secret: it remembers the code itself (the engine has no listing of saved rooms), reads the secret with `loadStoredHost(store, code)`, re-opens the room with `openHost(cfg, { ..., roomCode, hostSecret })` and passes that transport to `restoreHostSession`. Guests keep retrying the same code and reclaim their seats with their tokens. See the README for the code.
+
+## Rematch
+
+After a result, every **connected** seated player must vote (`rematch()`), and at least `minPlayers` seats must be connected; the new match starts as soon as that holds (also when a seat that had not voted disconnects). Votes are listed in `rematchVotes` in snapshots and reset when the match changes.
+
+## Relay
+
+The service relays frames between a room's host and guests. Frames over 64 KiB are not relayed. It never interprets game messages.
+
+| Endpoint / frame | Meaning |
+| --- | --- |
+| `GET /api/rooms/:code` | `200 { mode, hostOnline }` while the room exists or is reserved; `404` otherwise. |
+| host `{ t: 'join', room, role: 'host', mode, secret? }` | Registers or re-opens a room; answered `{ t: 'joined', secret }` or `{ t: 'error', reason: 'room_taken' \| 'bad_code' }`. |
+| guest `{ t: 'join', room, role: 'guest', clientId }` | Answered `{ t: 'joined' }` or `error` with `no_room`, `relay_disabled`, `host_away` or `bad_code`. |
+| `{ t: 'host-away' }` | Sent to relay guests when the host's socket drops; the guest socket is then closed. |

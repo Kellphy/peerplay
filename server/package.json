@@ -1,0 +1,15 @@
+{
+  "name": "peerplay-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "express": "^5",
+    "peer": "^1.0.2",
+    "ws": "^8.23"
+  }
+}

@@ -1,0 +1,22 @@
+# Changelog
+
+## 0.1.0 - unreleased
+
+First version.
+
+- Pure `GameDefinition` modules, with options, per-player views, events and an optional turn timer.
+- `HostSession` and `GuestSession` over in-memory, PeerJS (direct) and WebSocket relay transports.
+- Connection modes `auto`, `peered` and `hosted`; the service's mode wins unless it is `auto`.
+- Up to 6 seats per room; seat tokens let guests rejoin; a disconnect never ends a match.
+- Host state persists (including remaining timer time) and restores after a restart; `persistNow()` forces a save; `close()` resolves after its final write.
+- Resume on the same room code: the service issues a host secret per room, `openHost` accepts `roomCode` + `hostSecret`, `loadStoredHost` reads the saved secret.
+- The service keeps a room reserved for 3 minutes (`HOST_GRACE_MS`) when its host drops; the relay host transport reconnects with backoff and reports `onStatus`.
+- Room takeover protection: re-registering a code needs its secret; PeerJS room ids need a token derived from it.
+- `/api/rooms/:code` returns `{ mode, hostOnline }` (`fetchRoomInfo`); invalid codes get `bad_code`.
+- Pre-hello channels expire after 10 s, at most 16 at a time.
+- Rematch needs a vote from every connected seated player, with at least `minPlayers` connected.
+- Host errors are isolated and reported through the optional `onError`.
+- Guest welcome timeout (10 s) and automatic reconnect with backoff; host reconnects to the signalling server with backoff.
+- Subpaths `peerplay/net` (browser only) and `peerplay/testing`.
+- A small service (Express, PeerServer, relay) with a Docker setup.
+- Documentation, CI and release workflow.
