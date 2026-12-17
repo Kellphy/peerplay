@@ -30,6 +30,7 @@ export interface GuestSession {
 
 const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 5000, 10000];
 const MAX_RETRY_DELAY_MS = 10000;
+const WELCOME_TIMEOUT_MS = 10000;
 
 export function createGuestSession(cfg: GuestConfig): GuestSession {
   const delays = cfg.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
@@ -45,6 +46,8 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
   let stopped = false;
   let retryIndex = 0;
   let cancelRetry: (() => void) | null = null;
+  let cancelWelcomeTimer: (() => void) | null = null;
+  let pendingConnect: Promise<{ ok: true; seat: PlayerId } | { ok: false; reason: string }> | null = null;
   let settle: ((r: { ok: true; seat: PlayerId } | { ok: false; reason: string }) => void) | null = null;
 
   function emit(event: GuestEvent, ...args: unknown[]): void {
@@ -62,10 +65,17 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
   function resolveConnect(r: { ok: true; seat: PlayerId } | { ok: false; reason: string }): void {
     const s = settle;
     settle = null;
+    pendingConnect = null;
     s?.(r);
   }
 
+  function clearWelcomeTimer(): void {
+    cancelWelcomeTimer?.();
+    cancelWelcomeTimer = null;
+  }
+
   function detach(): void {
+    clearWelcomeTimer();
     for (const off of channelOffs) off();
     channelOffs = [];
     channel = null;
@@ -98,9 +108,11 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
     if (!m) return;
     switch (m.t) {
       case 'welcome':
+        clearWelcomeTimer();
         welcomed = true;
         retryIndex = 0;
         lobbyInfo = m.lobby;
+        // best-effort: a failed write only costs the seat reclaim after an app restart
         void cfg.store.set(tokenKey, m.token).catch(() => {});
         setState(ch.kind === 'relay' ? 'hosted' : 'peered');
         emit('lobby', m.lobby);
@@ -156,6 +168,17 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
     channelOffs = [ch.onMessage((raw) => handle(ch, raw)), ch.onClose(() => {
       if (ch === channel) onDropped();
     })];
+    cancelWelcomeTimer = cfg.clock.setTimer(WELCOME_TIMEOUT_MS, () => {
+      cancelWelcomeTimer = null;
+      if (ch !== channel || stopped) return;
+      detach();
+      ch.close();
+      if (!welcomed) {
+        setState('disconnected');
+        return resolveConnect({ ok: false, reason: 'timeout' });
+      }
+      scheduleRetry();
+    });
     ch.send(token === null
       ? { t: 'hello', protocol: PROTOCOL_VERSION, gameId: cfg.game.id, gameVersion: cfg.game.version, name: cfg.name }
       : { t: 'hello', protocol: PROTOCOL_VERSION, gameId: cfg.game.id, gameVersion: cfg.game.version, name: cfg.name, token });
@@ -165,10 +188,13 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
 
   return {
     connect() {
-      return new Promise((resolve) => {
+      if (stopped) return Promise.resolve({ ok: false, reason: 'closed' });
+      if (pendingConnect) return pendingConnect;
+      pendingConnect = new Promise((resolve) => {
         settle = resolve;
         void attempt();
       });
+      return pendingConnect;
     },
     move(name, args) {
       if (!isUp() || !snap) return;
