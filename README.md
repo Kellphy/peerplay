@@ -26,7 +26,7 @@ A game is a plain object: `setup`, `moves`, `view`, `currentPlayers`, `result`. 
 ```ts
 import { createHostSession, createGuestSession } from 'peerplay';
 import { createMemoryNetwork, createFakeClock, createMemoryStore, flush } from 'peerplay/testing';
-import { ticTacToe } from './examples/tic-tac-toe.ts';
+import { ticTacToe } from './examples/tic-tac-toe.ts'; // from a clone of the repo
 
 const net = createMemoryNetwork();
 const clock = createFakeClock();
@@ -72,7 +72,14 @@ const { roomCode, transport } = await openHost(cfg, {
 // pass `transport` to createHostSession; guests use createGuestConnector(cfg, clock)
 ```
 
-Check the exact signatures in `src/`; the [architecture guide](docs/architecture.md) explains how the pieces fit.
+```ts
+openHost(cfg: { baseUrl: string }, opts: { rng, hostMode, serverMode, onError? })
+  : Promise<{ roomCode, transport, effectiveMode }>
+createGuestConnector(cfg: { baseUrl: string }, clock: Clock): GuestConnector
+fetchServerMode(cfg: { baseUrl: string }): Promise<ConnectionMode>
+```
+
+The [architecture guide](docs/architecture.md) explains how the pieces fit.
 
 ### 3. Run the service
 

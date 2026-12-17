@@ -79,7 +79,7 @@ Create a `HostSession` with `createHostSession` and guests with `createGuestSess
 
 - `start()` once enough players have joined; `move(name, args)` plays as `p0`; `snapshot()` returns the host's own view.
 - Pass `onError` to hear about exceptions thrown by game code, callbacks or the transport; they never crash the session.
-- Call `persistNow()` to flush the saved state (for example when the app goes to the background). The host also saves after changes and every 2 s while a timer runs. After a restart, `restoreHostSession` (in `src/persist.ts`, same config as `createHostSession`) rebuilds the session from the store; it is not yet re-exported from the package root.
+- Call `persistNow()` to flush the saved state (for example when the app goes to the background). The host also saves after changes and every 2 s while a timer runs. After a restart, `restoreHostSession(config)` (from `peerplay`, same config as `createHostSession` minus `options` and `seed`) rebuilds the session from the store, or resolves to `null` if nothing valid is saved.
 - Rematch: after a result, `rematch()` (host) or a guest's `rematch()` casts a vote. The new match starts only when **every seated player** has voted; the votes appear as `rematchVotes` in snapshots.
 
 ## 8. Testing without phones

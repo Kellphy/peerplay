@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           npm pack --ignore-scripts
-          tar -tzf "peerplay-$version.tgz" package/package.json package/src/index.ts package/README.md package/LICENSE
+          tar -tzf "peerplay-$version.tgz" package/package.json package/src/index.ts package/src/testing.ts package/src/connect.ts package/README.md package/LICENSE
       - name: Attest build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
