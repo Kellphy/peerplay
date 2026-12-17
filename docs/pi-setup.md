@@ -10,6 +10,8 @@ mkdir -p web/.well-known
 docker compose up -d --build
 ```
 
+Create `web/` (and `web/.well-known/`) before the first `docker compose up`, or the bind mount fails or creates the folder as root.
+
 The image is built on the Pi itself (`docker compose build`), so it is automatically arm64. No registry is needed.
 
 Check it:
@@ -25,7 +27,7 @@ Put the built web game in `./web` (served at `/`). Put the Android Digital Asset
 
 ## 3. Route the tunnel
 
-WebSockets work through Cloudflare tunnels by default; nothing extra to enable.
+WebSockets work through Cloudflare tunnels by default; nothing extra to enable. Cloudflare terminates TLS at its edge, so the domain's SSL/TLS mode does not matter for this `http://` origin.
 
 ### A. cloudflared runs as a system service on the Pi
 
@@ -48,7 +50,7 @@ Then `sudo systemctl restart cloudflared`.
 
 A container cannot reach the host's `127.0.0.1`. Put both on one Docker network and route to the service name.
 
-Create the network once (or use the one cloudflared already uses; find it with `docker network ls`):
+Create the network once (or use the one cloudflared already uses; find it with `docker network ls`). It must exist before `docker compose up`, or Compose fails with `network tunnel declared as external, but could not be found`:
 
 ```sh
 docker network create tunnel
@@ -92,7 +94,30 @@ ingress:
 
 Then `docker compose restart cloudflared`.
 
-## 4. CONNECTION_MODE
+## 4. If port 8080 is already in use
+
+The compose file publishes `127.0.0.1:8080:8080`. If something else on the Pi already uses port 8080, `docker compose up` fails with `address already in use` / `bind: ... only one usage of each socket address`. Find the owner:
+
+```sh
+sudo ss -ltnp | grep 8080
+```
+
+Change only the host side of the port mapping in `docker-compose.yml`, for example:
+
+```yaml
+    ports:
+      - "127.0.0.1:18080:8080"
+```
+
+Then:
+
+- Route (system cloudflared): service `http://localhost:18080` (dashboard or `config.yml`).
+- Health check and curl: `curl http://127.0.0.1:18080/healthz`.
+- Docker-network route (`http://peerplay:8080`) stays unchanged, because it uses the container port.
+
+Run `docker compose up -d` again after the change.
+
+## 5. CONNECTION_MODE
 
 Set in `docker-compose.yml` under `environment:`, then `docker compose up -d`.
 
@@ -100,7 +125,7 @@ Set in `docker-compose.yml` under `environment:`, then `docker compose up -d`.
 - `peered`: direct phone-to-phone only; the relay is not used.
 - `hosted`: always relay through this server.
 
-## 5. Operations
+## 6. Operations
 
 - Health check: `http://127.0.0.1:8080/healthz` (also used by Docker's `HEALTHCHECK`).
 - Update: `git pull && docker compose up -d --build`
