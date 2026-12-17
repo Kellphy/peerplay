@@ -12,6 +12,12 @@ test('valid guest messages parse', () => {
   assert.deepEqual(parseGuestMessage({ t: 'presence', data: null }), { t: 'presence', data: null });
   assert.deepEqual(parseGuestMessage({ t: 'rematch' }), { t: 'rematch' });
   assert.deepEqual(parseGuestMessage({ t: 'ping', extra: 1 }), { t: 'ping' });
+  assert.deepEqual(parseGuestMessage({ t: 'bye', extra: 1 }), { t: 'bye' });
+  assert.deepEqual(parseGuestMessage('{"t":"bye"}'), { t: 'bye' });
+});
+
+test('bye is a guest-only message', () => {
+  assert.equal(parseHostMessage({ t: 'bye' }), null);
 });
 
 test('invalid guest messages return null', () => {

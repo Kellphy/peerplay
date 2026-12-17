@@ -231,6 +231,16 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
 
   const isUp = () => !stopped && (state === 'peered' || state === 'hosted') && channel !== null;
 
+  // Tells the host we are leaving, so it need not wait for the heartbeat timeout.
+  function sayBye(): void {
+    if (!isUp()) return;
+    try { channel!.send({ t: 'bye' }); } catch { /* best-effort */ }
+  }
+
+  const win = (globalThis as { window?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> }).window;
+  const canListen = typeof win?.addEventListener === 'function';
+  if (canListen) win!.addEventListener('pagehide', sayBye);
+
   return {
     connect() {
       if (stopped) return Promise.resolve({ ok: false, reason: 'closed' });
@@ -264,6 +274,8 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
     },
     close() {
       if (stopped) return;
+      sayBye();
+      if (canListen) win!.removeEventListener('pagehide', sayBye);
       stopped = true;
       cancelRetry?.();
       cancelRetry = null;

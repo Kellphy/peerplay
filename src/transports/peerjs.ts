@@ -4,6 +4,7 @@ import { createReconnectScheduler } from '../reconnect.ts';
 import { systemClock } from '../transport.ts';
 import type { Channel, GuestConnector, HostTransport } from '../transport.ts';
 import type { NetConfig } from './relay.ts';
+import { watchIce } from './ice-watch.ts';
 
 export const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }];
 
@@ -34,6 +35,7 @@ class DirectChannel implements Channel {
   private messageCbs = new Set<(msg: unknown) => void>();
   private closeCbs = new Set<() => void>();
   private closed = false;
+  private readonly stopIce: () => void;
 
   constructor(conn: DataConnection, onCloseExtra: () => void = () => {}) {
     this.conn = conn;
@@ -48,6 +50,11 @@ class DirectChannel implements Channel {
       this.markClosed();
       conn.close();
     });
+    // A vanished peer often never fires 'close'; ICE failure is the quicker signal.
+    this.stopIce = watchIce(conn.peerConnection, () => {
+      this.markClosed();
+      conn.close();
+    }, systemClock);
   }
 
   send(msg: unknown): void {
@@ -68,6 +75,7 @@ class DirectChannel implements Channel {
   private markClosed(): void {
     if (this.closed) return;
     this.closed = true;
+    this.stopIce();
     for (const cb of [...this.closeCbs]) cb();
     this.onCloseExtra();
   }

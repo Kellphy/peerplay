@@ -353,6 +353,9 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         return voteRematch(seat.id);
       case 'ping':
         return send(ch, { t: 'pong' });
+      case 'bye':
+        ch.close();
+        return handleClose(ch);
       case 'presence':
         for (const s of seats) {
           if (s !== seat && s.id !== HOST_ID && s.channel && s.connected) {

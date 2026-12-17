@@ -33,7 +33,8 @@ export type GuestMessage =
   | { t: 'move'; name: string; args?: unknown; turnSeq: number }
   | { t: 'presence'; data: unknown }
   | { t: 'rematch' }
-  | { t: 'ping' };
+  | { t: 'ping' }
+  | { t: 'bye' };
 
 export type HostMessage =
   | { t: 'welcome'; seat: PlayerId; token: string; lobby: LobbyInfo }
@@ -106,6 +107,8 @@ export function parseGuestMessage(raw: unknown): GuestMessage | null {
       return { t: 'rematch' };
     case 'ping':
       return { t: 'ping' };
+    case 'bye':
+      return { t: 'bye' };
     default:
       return null;
   }

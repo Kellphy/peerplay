@@ -1,0 +1,154 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createMemoryNetwork, createFakeClock, createMemoryStore, flush } from '../src/testing.ts';
+import { createHostSession } from '../src/host.ts';
+import { createGuestSession } from '../src/guest.ts';
+import { PROTOCOL_VERSION } from '../src/protocol.ts';
+import { ticTacToe } from '../examples/tic-tac-toe.ts';
+import type { Channel, GuestConnector } from '../src/transport.ts';
+
+function setup() {
+  const net = createMemoryNetwork();
+  const clock = createFakeClock();
+  const host = createHostSession({
+    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1, options: { timer: 60 },
+  });
+  const sent: unknown[] = [];
+  const closes: number[] = [];
+  const ids: string[] = [];
+  // Records what the guest sends; close() stays local so only an explicit bye can tell the host.
+  const connector: GuestConnector = {
+    async connect(code) {
+      const ch = await net.guest().connect(code);
+      ids.push(ch.peerId);
+      const wrapped: Channel = {
+        peerId: ch.peerId,
+        kind: ch.kind,
+        send(msg) { sent.push(msg); ch.send(msg); },
+        onMessage: (cb) => ch.onMessage(cb),
+        onClose: (cb) => ch.onClose(cb),
+        close() { closes.push(sent.length); queueMicrotask(() => net.silence(ch.peerId)); },
+      };
+      return wrapped;
+    },
+  };
+  const mkGuest = () => createGuestSession({
+    connector, roomCode: 'ABC234', name: 'Ana', game: { id: 'tic-tac-toe', version: 1 },
+    store: createMemoryStore(), clock,
+  });
+  return { net, clock, host, mkGuest, sent, closes, ids };
+}
+
+async function hello(net: ReturnType<typeof createMemoryNetwork>, token?: string): Promise<Channel> {
+  const ch = await net.guest().connect('ABC234');
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana', ...(token ? { token } : {}) });
+  await flush();
+  return ch;
+}
+
+test('host treats bye as an immediate disconnect during a match', async () => {
+  const { net, host } = setup();
+  const ch = await hello(net);
+  let closed = false;
+  ch.onClose(() => { closed = true; });
+  host.start();
+  await flush();
+  ch.send({ t: 'bye' });
+  await flush();
+  assert.equal(host.lobby().seats[1]!.connected, false);
+  assert.equal(host.snapshot()!.timer.paused, true);
+  assert.equal(closed, true);
+});
+
+test('host frees the seat on bye before the match starts', async () => {
+  const { net, host } = setup();
+  const ch = await hello(net);
+  assert.equal(host.lobby().seats.length, 2);
+  ch.send({ t: 'bye' });
+  await flush();
+  assert.equal(host.lobby().seats.length, 1);
+});
+
+test('bye from an unseated channel is ignored', async () => {
+  const { net, host } = setup();
+  const ch = await net.guest().connect('ABC234');
+  ch.send({ t: 'bye' });
+  await flush();
+  assert.equal(host.lobby().seats.length, 1);
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  await flush();
+  assert.equal(host.lobby().seats.length, 2);
+});
+
+test('guest close() sends bye before closing the channel', async () => {
+  const { host, mkGuest, sent, closes } = setup();
+  const g = mkGuest();
+  await g.connect();
+  host.start();
+  await flush();
+  g.close();
+  assert.deepEqual(sent.at(-1), { t: 'bye' });
+  assert.deepEqual(closes, [sent.length]);
+  await flush();
+  assert.equal(host.lobby().seats[1]!.connected, false);
+});
+
+test('guest close() before welcome sends no bye', async () => {
+  const { mkGuest, sent } = setup();
+  const g = mkGuest();
+  const p = g.connect();
+  g.close();
+  await p;
+  await flush();
+  assert.ok(!sent.some((m) => (m as { t: string }).t === 'bye'));
+});
+
+test('pagehide sends bye; the guest reconnects to the same seat afterwards', async () => {
+  const win = new EventTarget();
+  (globalThis as { window?: unknown }).window = win;
+  try {
+    const { net, clock, host, mkGuest, sent } = setup();
+    const g = mkGuest();
+    await g.connect();
+    host.start();
+    await flush();
+    win.dispatchEvent(new Event('pagehide'));
+    assert.deepEqual(sent.at(-1), { t: 'bye' });
+    await flush();
+    assert.equal(host.lobby().seats[1]!.connected, false);
+    assert.equal(g.connection(), 'disconnected');
+    clock.advance(1000);
+    await flush();
+    await flush();
+    assert.equal(g.connection(), 'peered');
+    assert.equal(g.snapshot()!.you, 'p1');
+    assert.equal(host.lobby().seats.length, 2);
+    assert.equal(host.lobby().seats[1]!.connected, true);
+    assert.equal(host.snapshot()!.timer.paused, false);
+    g.close();
+    const before = sent.length;
+    win.dispatchEvent(new Event('pagehide'));
+    assert.equal(sent.length, before);
+    void net;
+  } finally {
+    delete (globalThis as { window?: unknown }).window;
+  }
+});
+
+test('a raw channel can resume its seat with the token after bye', async () => {
+  const { net, host } = setup();
+  const ch = await net.guest().connect('ABC234');
+  let token = '';
+  ch.onMessage((m) => { if ((m as { t: string }).t === 'welcome') token = (m as { token: string }).token; });
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  await flush();
+  host.start();
+  await flush();
+  ch.send({ t: 'bye' });
+  await flush();
+  assert.equal(host.lobby().seats[1]!.connected, false);
+  await hello(net, token);
+  assert.equal(host.lobby().seats[1]!.connected, true);
+  assert.equal(host.lobby().seats.length, 2);
+});
