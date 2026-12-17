@@ -9,7 +9,7 @@
     "./testing": "./src/testing.ts"
   },
   "scripts": {
-    "test": "node --test \"tests/**/*.test.ts\"",
+    "test": "node --test --test-force-exit \"tests/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

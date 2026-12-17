@@ -1,0 +1,242 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { createApp } from '../server/src/app.ts';
+import type { ConnectionMode } from '../src/protocol.ts';
+
+type App = ReturnType<typeof createApp>;
+const apps: App[] = [];
+const sockets: WebSocket[] = [];
+
+async function start(mode: ConnectionMode, staticDir?: string) {
+  const app = createApp({ mode, staticDir });
+  apps.push(app);
+  await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
+  const port = (app.server.address() as AddressInfo).port;
+  return { http: `http://127.0.0.1:${port}`, ws: `ws://127.0.0.1:${port}/relay` };
+}
+
+class Client {
+  ws: WebSocket;
+  msgs: any[] = [];
+  closed = false;
+  private waiters: (() => void)[] = [];
+  constructor(url: string) {
+    this.ws = new WebSocket(url);
+    sockets.push(this.ws);
+    this.ws.onmessage = (e) => {
+      this.msgs.push(JSON.parse(String(e.data)));
+      this.waiters.splice(0).forEach((w) => w());
+    };
+    this.ws.onclose = () => {
+      this.closed = true;
+      this.waiters.splice(0).forEach((w) => w());
+    };
+  }
+  open() {
+    return new Promise<void>((res, rej) => {
+      this.ws.onopen = () => res();
+      this.ws.onerror = () => rej(new Error('ws error'));
+    });
+  }
+  send(o: unknown) { this.ws.send(JSON.stringify(o)); }
+  async next(): Promise<any> {
+    const deadline = Date.now() + 3000;
+    while (this.msgs.length === 0) {
+      if (Date.now() > deadline) throw new Error('timeout waiting for message');
+      await new Promise<void>((r) => {
+        this.waiters.push(r);
+        setTimeout(r, 100);
+      });
+    }
+    return this.msgs.shift();
+  }
+  async waitClosed() {
+    const deadline = Date.now() + 3000;
+    while (!this.closed) {
+      if (Date.now() > deadline) throw new Error('timeout waiting for close');
+      await new Promise<void>((r) => { this.waiters.push(r); setTimeout(r, 100); });
+    }
+  }
+}
+
+async function connect(url: string, first: unknown) {
+  const c = new Client(url);
+  await c.open();
+  c.send(first);
+  return c;
+}
+const host = (url: string, mode: ConnectionMode = 'auto', room = 'ABCD23') =>
+  connect(url, { t: 'join', room, role: 'host', mode });
+const guest = (url: string, clientId = 'g1', room = 'ABCD23') =>
+  connect(url, { t: 'join', room, role: 'guest', clientId });
+
+after(async () => {
+  for (const s of sockets) s.close();
+  for (const a of apps) await a.close();
+});
+
+test('healthz and config', async () => {
+  const s = await start('auto');
+  const h = await fetch(`${s.http}/healthz`);
+  assert.equal(h.status, 200);
+  assert.equal(await h.text(), 'ok');
+  assert.deepEqual(await (await fetch(`${s.http}/api/config`)).json(), { mode: 'auto' });
+});
+
+test('api carries CORS header for the Android origin', async () => {
+  const s = await start('auto');
+  const r = await fetch(`${s.http}/api/config`, { headers: { Origin: 'https://localhost' } });
+  assert.equal(r.headers.get('access-control-allow-origin'), '*');
+});
+
+test('host registers a room; second host gets room_taken', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  assert.deepEqual(await h.next(), { t: 'joined' });
+  const r = await fetch(`${s.http}/api/rooms/ABCD23`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { mode: 'auto' });
+  const h2 = await host(s.ws);
+  assert.deepEqual(await h2.next(), { t: 'error', reason: 'room_taken' });
+  await h2.waitClosed();
+  assert.equal((await fetch(`${s.http}/api/rooms/ABCD23`)).status, 200);
+});
+
+test('invalid room code on the API is 404', async () => {
+  const s = await start('auto');
+  assert.equal((await fetch(`${s.http}/api/rooms/OOOO11`)).status, 404);
+});
+
+test('guest and host exchange data', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  await h.next();
+  const g = await guest(s.ws, 'g1');
+  assert.deepEqual(await g.next(), { t: 'joined' });
+  assert.deepEqual(await h.next(), { t: 'guest-joined', clientId: 'g1' });
+  g.send({ t: 'data', data: { x: 1 } });
+  assert.deepEqual(await h.next(), { t: 'from', clientId: 'g1', data: { x: 1 } });
+  h.send({ t: 'to', clientId: 'g1', data: { y: 2 } });
+  assert.deepEqual(await g.next(), { t: 'data', data: { y: 2 } });
+});
+
+test('guest with the same clientId replaces the old socket', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  await h.next();
+  const g1 = await guest(s.ws, 'g1');
+  await g1.next();
+  await h.next();
+  const g2 = await guest(s.ws, 'g1');
+  assert.deepEqual(await g2.next(), { t: 'joined' });
+  await g1.waitClosed();
+  h.send({ t: 'to', clientId: 'g1', data: 'hi' });
+  assert.deepEqual(await g2.next(), { t: 'data', data: 'hi' });
+});
+
+test('host mode peered disables relay', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws, 'peered');
+  await h.next();
+  assert.deepEqual(await (await fetch(`${s.http}/api/rooms/ABCD23`)).json(), { mode: 'peered' });
+  const g = await guest(s.ws);
+  assert.deepEqual(await g.next(), { t: 'error', reason: 'relay_disabled' });
+});
+
+test('guest to a missing room gets no_room', async () => {
+  const s = await start('auto');
+  const g = await guest(s.ws);
+  assert.deepEqual(await g.next(), { t: 'error', reason: 'no_room' });
+  await g.waitClosed();
+});
+
+test('server mode hosted overrides host mode peered', async () => {
+  const s = await start('hosted');
+  const h = await host(s.ws, 'peered');
+  await h.next();
+  assert.deepEqual(await (await fetch(`${s.http}/api/rooms/ABCD23`)).json(), { mode: 'hosted' });
+  const g = await guest(s.ws);
+  assert.deepEqual(await g.next(), { t: 'joined' });
+  assert.deepEqual(await h.next(), { t: 'guest-joined', clientId: 'g1' });
+});
+
+test('oversized frame is dropped and socket stays usable', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  await h.next();
+  const g = await guest(s.ws);
+  await g.next();
+  await h.next();
+  g.send({ t: 'data', data: 'x'.repeat(70000) });
+  g.send({ t: 'data', data: 'ok' });
+  assert.deepEqual(await h.next(), { t: 'from', clientId: 'g1', data: 'ok' });
+  assert.equal(g.closed, false);
+});
+
+test('malformed frames are ignored', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  await h.next();
+  const g = await guest(s.ws);
+  await g.next();
+  await h.next();
+  g.ws.send('not json');
+  g.send({ t: 'bogus' });
+  g.send({ t: 'data', data: 1 });
+  assert.deepEqual(await h.next(), { t: 'from', clientId: 'g1', data: 1 });
+});
+
+test('guest leaving notifies host; host leaving notifies guests and removes room', async () => {
+  const s = await start('auto');
+  const h = await host(s.ws);
+  await h.next();
+  const g = await guest(s.ws);
+  await g.next();
+  await h.next();
+  const g2 = await guest(s.ws, 'g2');
+  await g2.next();
+  await h.next();
+  g2.ws.close();
+  assert.deepEqual(await h.next(), { t: 'guest-left', clientId: 'g2' });
+  h.ws.close();
+  assert.deepEqual(await g.next(), { t: 'host-left' });
+  const deadline = Date.now() + 3000;
+  let status = 200;
+  while (status !== 404 && Date.now() < deadline) {
+    status = (await fetch(`${s.http}/api/rooms/ABCD23`)).status;
+    if (status !== 404) await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(status, 404);
+});
+
+test('PeerServer is mounted and does not break /relay upgrades', async () => {
+  const s = await start('auto');
+  const r = await fetch(`${s.http}/peerjs/peerjs/id`);
+  assert.equal(r.status, 200);
+  assert.notEqual((await r.text()).length, 0);
+  const h = await host(s.ws);
+  assert.deepEqual(await h.next(), { t: 'joined' });
+});
+
+test('static files, SPA fallback and assetlinks', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'peerplay-static-'));
+  try {
+    writeFileSync(join(dir, 'index.html'), '<h1>spa</h1>');
+    mkdirSync(join(dir, '.well-known'));
+    writeFileSync(join(dir, '.well-known', 'assetlinks.json'), '[]');
+    const s = await start('auto', dir);
+    const j = await fetch(`${s.http}/j/ABCD23`);
+    assert.equal(j.status, 200);
+    assert.equal(await j.text(), '<h1>spa</h1>');
+    const a = await fetch(`${s.http}/.well-known/assetlinks.json`);
+    assert.equal(a.status, 200);
+    assert.match(a.headers.get('content-type') ?? '', /application\/json/);
+    assert.equal(await a.text(), '[]');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

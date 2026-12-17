@@ -8,6 +8,7 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "strict": true,
+    "skipLibCheck": true,
     "noEmit": true,
     "types": ["node"]
   },
