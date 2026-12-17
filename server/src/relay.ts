@@ -142,9 +142,15 @@ export function createRelay(serverMode: ConnectionMode, heartbeatMs = 30_000, ho
         clearTimeout(joinTimer);
         send(ws, { t: 'joined', secret: r.secret });
         onFrame = (f) => {
-          if (r.host !== ws || f.t !== 'to' || typeof f.clientId !== 'string') return;
+          if (r.host !== ws || typeof f.clientId !== 'string') return;
           const g = r.guests.get(f.clientId);
-          if (g) send(g, { t: 'data', data: f.data });
+          if (!g) return;
+          if (f.t === 'to') {
+            send(g, { t: 'data', data: f.data });
+          } else if (f.t === 'kick') {
+            r.guests.delete(f.clientId);
+            g.close();
+          }
         };
         onClose = () => {
           if (rooms.get(code) === r && r.host === ws) hostDropped(code, r);

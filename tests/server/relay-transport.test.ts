@@ -149,3 +149,42 @@ test('unreachable server rejects failed', async () => {
   await assert.rejects(createRelayHost(cfg, 'ABCD23', 'auto'), { message: 'failed' });
   await assert.rejects(fetchRoomInfo(cfg, 'ABCD23'), { message: 'failed' });
 });
+
+test('closing a host-side channel closes that guest only', async () => {
+  const { cfg } = await start();
+  const host = await createRelayHost(cfg, 'ABCD23', 'auto');
+  const chans: Channel[] = [];
+  host.onChannel((c) => chans.push(c));
+  const g1 = await createRelayConnector(cfg).connect('ABCD23');
+  const g2 = await createRelayConnector(cfg).connect('ABCD23');
+  await until(() => chans.length === 2, 'two host channels');
+  const closed1 = new Promise<void>((res) => g1.onClose(res));
+  let g2Closed = false;
+  g2.onClose(() => { g2Closed = true; });
+  const hostSideClosed: string[] = [];
+  chans[0]!.onClose(() => hostSideClosed.push('c0'));
+  chans[0]!.close();
+  await closed1;
+  assert.deepEqual(hostSideClosed, ['c0']);
+  assert.equal(g2Closed, false);
+  const atHost = new Promise<unknown>((res) => chans[1]!.onMessage(res));
+  g2.send('still here');
+  assert.equal(await atHost, 'still here');
+  host.close();
+});
+
+test('a message sent right before the host closes the channel is still delivered', async () => {
+  const { cfg } = await start();
+  const host = await createRelayHost(cfg, 'ABCD23', 'auto');
+  const hostChan = new Promise<Channel>((res) => host.onChannel(res));
+  const g = await createRelayConnector(cfg).connect('ABCD23');
+  const h = await hostChan;
+  const log: string[] = [];
+  g.onMessage((m) => log.push('msg:' + String(m)));
+  const closed = new Promise<void>((res) => g.onClose(() => { log.push('close'); res(); }));
+  h.send('refused');
+  h.close();
+  await closed;
+  assert.deepEqual(log, ['msg:refused', 'close']);
+  host.close();
+});

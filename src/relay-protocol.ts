@@ -4,7 +4,12 @@ export type JoinFrame =
   | { t: 'join'; room: string; role: 'host'; mode: ConnectionMode; secret?: string }
   | { t: 'join'; room: string; role: 'guest'; clientId: string };
 
-export type ClientToServer = JoinFrame | { t: 'to'; clientId: string; data: unknown } | { t: 'data'; data: unknown };
+/** kick: host asks the server to close that guest's socket (used when the host closes a channel). */
+export type ClientToServer =
+  | JoinFrame
+  | { t: 'to'; clientId: string; data: unknown }
+  | { t: 'kick'; clientId: string }
+  | { t: 'data'; data: unknown };
 
 export type ServerToHost =
   | { t: 'joined'; secret: string }

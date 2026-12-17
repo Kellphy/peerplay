@@ -2,12 +2,10 @@ import type { ConnectionMode } from '../protocol.ts';
 import { createReconnectScheduler } from '../reconnect.ts';
 import type { ClientToServer, RoomInfo, ServerToGuest, ServerToHost } from '../relay-protocol.ts';
 import { systemClock } from '../transport.ts';
-import type { Channel, GuestConnector, HostTransport } from '../transport.ts';
+import type { Channel, GuestConnector, HostTransport, NetConfig } from '../transport.ts';
 import type { Clock } from '../types.ts';
 
-export interface NetConfig {
-  baseUrl: string;
-}
+export type { NetConfig };
 
 export type RelayHostStatus = 'online' | 'reconnecting';
 
@@ -196,6 +194,7 @@ export function createRelayHost(
           if (old) old.markClosed();
           const ch = new RelayChannel(id, sock, (data) => ({ t: 'to', clientId: id, data }), () => {
             if (channels.get(id) === ch) channels.delete(id);
+            sendFrame(sock, { t: 'kick', clientId: id });
           });
           channels.set(id, ch);
           for (const cb of [...cbs]) cb(ch);

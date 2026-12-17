@@ -20,6 +20,10 @@ export interface GuestConnector {
   connect(roomCode: string): Promise<Channel>;
 }
 
+export interface NetConfig {
+  baseUrl: string;
+}
+
 export const systemClock: Clock = {
   now: () => Date.now(),
   setTimer(ms, cb) {
