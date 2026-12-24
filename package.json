@@ -25,7 +25,7 @@
     "@types/express": "^5.0.0",
     "@types/node": "^26",
     "@types/ws": "^8.5.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "dependencies": {
     "peerjs": "^1.5.5"
