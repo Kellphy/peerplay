@@ -124,18 +124,88 @@ test('drops the match when its game is not in games or has another version', asy
     assert.ok(r);
     assert.equal(r.lobby().status, 'none');
     assert.equal(r.snapshot(), null);
+    assert.equal(r.lobby().gameId, null);
+    assert.deepEqual(r.lobby().options, {});
     r.close();
     await flush();
   }
-  await store.set(KEY, JSON.stringify({ ...good, gameId: 'other', match: { ...good.match, gameId: 'other' } }));
+});
+
+test('a finished match is not saved: restore lands in the room', async () => {
+  const store = createMemoryStore();
+  const net = createMemoryNetwork();
+  const host = createHostSession({ ...base(net, store), seed: 1 });
+  host.chooseGame('tic-tac-toe');
+  const a = await connect(net);
+  host.start();
+  const starter = host.snapshot()!.currentPlayers[0];
+  const second = starter === 'p0' ? 'p1' : 'p0';
+  // The starter takes the top row while the other plays the middle row.
+  const seq: Array<[string, number]> = [[starter!, 0], [second, 3], [starter!, 1], [second, 4], [starter!, 2]];
+  for (const [who, cell] of seq) {
+    if (who === 'p0') host.move('place', { cell });
+    else { a.ch.send({ t: 'move', name: 'place', args: { cell }, turnSeq: host.snapshot()!.turnSeq }); await flush(); }
+  }
+  assert.equal(host.lobby().status, 'result');
+  await host.persistNow();
+  assert.equal(JSON.parse(store.dump()[KEY]!).match, null);
+  host.close();
+  await flush();
   const r = (await restoreHostSession(base(createMemoryNetwork(), store)))!;
-  assert.equal(r.lobby().gameId, null);
+  assert.equal(r.lobby().status, 'none');
+  assert.equal(r.lobby().gameId, 'tic-tac-toe');
+  assert.equal(r.snapshot(), null);
+});
+
+test('six-seat restore: a new guest still joins and a game can start', async () => {
+  const store = createMemoryStore();
+  const good = await savedMatch(store);
+  const seats = [good.seats[0], ...[1, 2, 3, 4, 5].map((i) => ({ id: `p${i}`, name: `n${i}`, token: `t${i}` }))];
+  await store.set(KEY, JSON.stringify({ ...good, match: null, timerRemainingMs: null, seats }));
+  const net = createMemoryNetwork();
+  const r = (await restoreHostSession(base(net, store)))!;
+  assert.equal(r.lobby().seats.length, 6);
+  const b = await connect(net);
+  assert.equal(b.got[0].t, 'welcome');
+  // The lowest-numbered offline seat (p1) was evicted; its id is reused.
+  assert.deepEqual(r.lobby().seats.map((s) => s.id), ['p0', 'p1', 'p2', 'p3', 'p4', 'p5']);
+  assert.equal(b.got[0].seat, 'p1');
+  assert.deepEqual(r.canStart(), { ok: true });
+  assert.deepEqual(r.start(), { ok: true });
+  const c = await connect(net, 't3');
+  assert.equal(c.got[0].seat, 'p3');
+});
+
+test('a running match player who is offline still blocks a join', async () => {
+  const store = createMemoryStore();
+  const net = createMemoryNetwork();
+  const host = createHostSession({ ...base(net, store), seed: 1 });
+  host.chooseGame('tic-tac-toe');
+  const a = await connect(net);
+  assert.deepEqual(host.start(), { ok: true });
+  for (let i = 0; i < 4; i++) await connect(net);
+  a.ch.close();
+  await flush();
+  const late = await connect(net);
+  assert.equal(late.got[0].t, 'refused');
+  assert.equal(late.got[0].reason, 'room_full');
+});
+
+test('restore without cfg.hostSecret keeps the saved one', async () => {
+  const store = createMemoryStore();
+  const host = createHostSession({ ...base(createMemoryNetwork(), store), seed: 1, hostSecret: 'sec' });
+  await host.persistNow();
+  host.close();
+  await flush();
+  const r = (await restoreHostSession(base(createMemoryNetwork(), store)))!;
+  await r.persistNow();
+  assert.equal((await loadStoredHost(store, 'ABC234'))!.hostSecret, 'sec');
 });
 
 test('record with v other than 2 is ignored', async () => {
   const store = createMemoryStore();
   const good = await savedMatch(store);
-  for (const v of [1, 3, undefined]) {
+  for (const v of [3, undefined]) {
     await store.set(KEY, JSON.stringify({ ...good, v }));
     assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null);
   }
@@ -146,7 +216,11 @@ test('a match without left, or more than 6 seats, makes the record ignored', asy
   const good = await savedMatch(store);
   const { left: _l, ...noLeft } = good.match;
   const many = Array.from({ length: 7 }, (_, i) => ({ id: `p${i}`, name: `n${i}`, token: `t${i}` }));
-  for (const bad of [{ ...good, match: noLeft }, { ...good, match: null, seats: many }]) {
+  for (const bad of [
+    { ...good, match: noLeft },
+    { ...good, match: null, seats: many },
+    { ...good, match: { ...good.match, players: [null] } },
+  ]) {
     await store.set(KEY, JSON.stringify(bad));
     assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null);
   }

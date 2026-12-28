@@ -91,8 +91,9 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   const makeToken = cfg.makeToken ?? (() => crypto.randomUUID());
   const restoredMatch = restored?.match ?? null;
   const matchGame = restoredMatch ? registry.get(restoredMatch.gameId) : undefined;
-  let match: MatchState<any> | null =
-    restoredMatch && matchGame && matchGame.version === restoredMatch.gameVersion ? restoredMatch : null;
+  const matchOk = restoredMatch !== null && matchGame !== undefined && matchGame.version === restoredMatch.gameVersion;
+  // Only running matches are saved; a finished one (if present) restores as the room.
+  let match: MatchState<any> | null = matchOk && restoredMatch.result === null ? restoredMatch : null;
   // With a restored match, saved seats outside it were waiting seats; they are not kept.
   const keptSeats = restored
     ? restored.seats.filter((s) => s.id === HOST_ID || !match || match.players.some((p) => p.id === s.id))
@@ -108,8 +109,11 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   /** Pre-hello channels in arrival order, with the cancel for their expiry timer. */
   const pending = new Map<Channel, () => void>();
   const offs: Array<() => void> = [];
-  let current: GameDefinition<any> | null =
-    match ? matchGame! : (restored?.gameId != null ? registry.get(restored.gameId) ?? null : null);
+  // A saved match that fails the compatibility check also clears the current game and its options.
+  let current: GameDefinition<any> | null = match
+    ? matchGame!
+    : restoredMatch && !matchOk ? null
+    : restored?.gameId != null ? registry.get(restored.gameId) ?? null : null;
   let optionValues: OptionValues = current ? restored!.options : {};
   let closed = false;
   const hostSecret = cfg.hostSecret ?? restored?.hostSecret;
@@ -239,8 +243,8 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
         gameId: current ? current.id : null,
         options: match ? match.options : optionValues,
         seats: seats.map((s) => ({ id: s.id, name: s.name, token: s.token })),
-        match: match as MatchState<unknown> | null,
-        timerRemainingMs: match ? timerNow() : null,
+        match: running() ? match as MatchState<unknown> : null,
+        timerRemainingMs: running() ? timerNow() : null,
         ...(hostSecret === undefined ? {} : { hostSecret }),
       };
       json = JSON.stringify(data);
@@ -396,9 +400,18 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
         return;
       }
     }
-    if (seats.length >= MAX_SEATS) return refuse(ch, 'room_full');
+    if (seats.length >= MAX_SEATS) {
+      // An offline seat that is not an active player in a running match never blocks a join:
+      // evict the lowest-numbered such seat (the longest-held one). Its token stops working.
+      const spare = seats.find((s) => s.id !== HOST_ID && !s.connected
+        && !(running() && inMatch(s.id) && !match!.left.includes(s.id)));
+      if (!spare) return refuse(ch, 'room_full');
+      spare.watchCancel?.();
+      seats.splice(seats.indexOf(spare), 1);
+    }
     let n = 1;
-    while (seats.some((s) => s.id === `p${n}`)) n++;
+    // Ids still named by the match (e.g. an evicted player of a finished match) are not reused.
+    while (seats.some((s) => s.id === `p${n}`) || match?.players.some((p) => p.id === `p${n}`)) n++;
     const seat: Seat = {
       id: `p${n}`, name: m.name.trim().slice(0, 32), token: makeToken(), channel: ch, connected: true, games: { ...m.games },
     };

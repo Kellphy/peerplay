@@ -31,7 +31,13 @@ function validSeat(s: unknown): boolean {
 function validMatch(m: unknown): boolean {
   if (!isObject(m)) return false;
   return typeof m.gameId === 'string' && typeof m.gameVersion === 'number' && typeof m.turnSeq === 'number'
-    && 'state' in m && Array.isArray(m.players) && Array.isArray(m.left) && isObject(m.options);
+    && 'state' in m && Array.isArray(m.players) && m.players.every(validPlayer)
+    && Array.isArray(m.left) && m.left.every((id) => typeof id === 'string') && isObject(m.options)
+    && (m.result === null || isObject(m.result));
+}
+
+function validPlayer(p: unknown): boolean {
+  return isObject(p) && typeof p.id === 'string' && typeof p.name === 'string';
 }
 
 function parseStored(text: string | null): StoredHost | null {
