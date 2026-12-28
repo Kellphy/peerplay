@@ -323,9 +323,17 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   }
 
   /** Drops a finished match so the room shows only the current game (choosing or setting options after a result). */
-  function clearFinished(): void {
-    if (!match || !match.result) return;
+  function clearFinished(): boolean {
+    if (!match || !match.result) return false;
     clearMatch();
+    return true;
+  }
+
+  /** After a refused option change that already cleared a finished match: publish and save the cleared room. */
+  function publishCleared(cleared: boolean): void {
+    if (!cleared) return;
+    broadcastLobby();
+    persist();
   }
 
   /** Ends the match (if any) and drops offline guests, whose seats only existed for that match. */
@@ -647,9 +655,12 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       const g = registry.get(gameId);
       if (!g) return { ok: false, reason: 'unknown_game' };
       // A finished match is cleared first (its offline seats go), so values are checked against the remaining seats.
-      clearFinished();
+      const cleared = clearFinished();
       const v = validateOptions(g.options, options ?? {}, seatIds());
-      if (!v.ok) return { ok: false, reason: 'invalid_options', errors: v.errors };
+      if (!v.ok) {
+        publishCleared(cleared);
+        return { ok: false, reason: 'invalid_options', errors: v.errors };
+      }
       current = g;
       optionValues = v.values;
       broadcastLobby();
@@ -660,9 +671,12 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       if (closed) return { ok: false, errors: ['closed'] };
       if (running()) return { ok: false, errors: ['match_running'] };
       if (!current) return { ok: false, errors: ['no_game'] };
-      clearFinished();
+      const cleared = clearFinished();
       const v = validateOptions(current.options, values, seatIds());
-      if (!v.ok) return v;
+      if (!v.ok) {
+        publishCleared(cleared);
+        return v;
+      }
       optionValues = v.values;
       broadcastLobby();
       persist();

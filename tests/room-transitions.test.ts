@@ -354,3 +354,25 @@ test('a fresh room is saved at creation', async () => {
   assert.ok(restored);
   assert.deepEqual(restored.lobby().seats.map((s) => s.id), ['p0']);
 });
+
+test('a refused option change after a result still publishes the cleared match', async () => {
+  for (const call of ['chooseGame', 'setOptions'] as const) {
+    const { store, host, join } = room();
+    const ana = await join('Ana');
+    host.start();
+    host.move('end');
+    await flush();
+    assert.equal(ana.got.filter((m) => m.t === 'lobby').at(-1).lobby.status, 'result');
+    const from = ana.got.length;
+    const bad = { mode: 'nope' };
+    const r = call === 'chooseGame' ? host.chooseGame('free', bad) : host.setOptions(bad);
+    assert.equal(r.ok, false, call);
+    if (call === 'chooseGame') assert.equal((r as any).reason, 'invalid_options');
+    assert.equal(host.lobby().status, 'none');
+    await flush();
+    assert.equal(ana.got.filter((m) => m.t === 'lobby').at(-1).lobby.status, 'none', call);
+    const rec = JSON.parse((await store.get(hostStorageKey('ABC234')))!);
+    assert.equal(rec.match, null);
+    assert.equal(ana.got.slice(from).filter((m) => m.t === 'lobby').length, 1, call);
+  }
+});
