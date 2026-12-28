@@ -6,12 +6,12 @@ import { PROTOCOL_VERSION } from '../src/protocol.ts';
 import { ticTacToe } from '../examples/tic-tac-toe.ts';
 import type { Channel } from '../src/transport.ts';
 
-async function setup() {
+async function setup(onError?: (err: unknown) => void) {
   const net = createMemoryNetwork();
   const clock = createFakeClock();
   const host = createHostSession({
     games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
-    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1, onError,
   });
   host.chooseGame('tic-tac-toe', { timer: 10 });
   async function join(token?: string) {
@@ -76,8 +76,8 @@ test('no timer when the option is off', async () => {
 });
 
 test('backToRoom clears a running timer', async () => {
-  const { clock, host, guest } = await setup();
   const errors: unknown[] = [];
+  const { clock, host, guest } = await setup((e) => errors.push(e));
   const updates: unknown[] = [];
   host.on('update', (s) => updates.push(s));
   const before = guest.got.length;

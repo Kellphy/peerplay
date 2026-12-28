@@ -152,8 +152,8 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     };
   }
 
-  /** Only match players pause the timer; waiting seats never do. */
-  const anyGuestDown = () => seats.some((s) => s.id !== HOST_ID && !s.connected && inMatch(s.id));
+  /** Only active match players pause the timer; waiting seats and players who left never do. */
+  const anyGuestDown = () => seats.some((s) => s.id !== HOST_ID && !s.connected && inMatch(s.id) && !match!.left.includes(s.id));
   const timerRunning = () => timerDeadline !== null;
   const timerNow = (): number | null =>
     timerDeadline !== null ? Math.max(0, timerDeadline - cfg.clock.now()) : timerRemaining;
@@ -288,9 +288,15 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   }
 
   function canStart(gameId?: string): { ok: true } | { ok: false; reason: StartRefusal } {
+    const id = gameId ?? current?.id;
+    const g = id === undefined ? undefined : registry.get(id);
+    return eligible(id, g && g === current ? optionValues : {});
+  }
+
+  /** Shared by start and playAgain: `values` are the options that match would be created with. */
+  function eligible(id: string | undefined, values: OptionValues): { ok: true } | { ok: false; reason: StartRefusal } {
     if (closed) return { ok: false, reason: 'closed' };
     if (running()) return { ok: false, reason: 'match_running' };
-    const id = gameId ?? current?.id;
     if (id === undefined) return { ok: false, reason: 'no_game' };
     const g = registry.get(id);
     if (!g) return { ok: false, reason: 'unknown_game' };
@@ -298,7 +304,6 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     if (players.length < g.minPlayers) return { ok: false, reason: 'too_few_players' };
     if (players.length > g.maxPlayers) return { ok: false, reason: 'too_many_players' };
     if (lacking(id).length > 0) return { ok: false, reason: 'missing_game' };
-    const values = g === current ? optionValues : {};
     if (!validateOptions(g.options, values, players).ok) return { ok: false, reason: 'invalid_options' };
     return { ok: true };
   }
@@ -450,6 +455,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
 
   function applyFrom(player: PlayerId, name: string, args: unknown, turnSeq: number): Rejection | null {
     if (!match) return { code: 'not_started' };
+    if (!inMatch(player)) return { code: 'not_seated' };
     let out: ReturnType<typeof applyMove<any>>;
     try {
       out = applyMove(gameFor(match), match, player, { name, args, turnSeq }, cfg.clock.now());
@@ -559,7 +565,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       if (!match?.result) return { ok: false, reason: 'no_result' };
       const g = gameFor(match);
       const values = match.options;
-      const check = canStart(g.id);
+      const check = eligible(g.id, values);
       if (!check.ok) return check;
       return startWith(g, values);
     },

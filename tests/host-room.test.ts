@@ -200,3 +200,177 @@ test('presence works without a match', async () => {
   await flush();
   assert.deepEqual(ana.got.at(-1), { t: 'presence', from: 'p0', data: { hi: 1 } });
 });
+
+const counter: GameDefinition<{ n: number }> = {
+  id: 'count', version: 1, minPlayers: 2, maxPlayers: 6, options: [],
+  setup: () => ({ n: 0 }),
+  moves: { bump: (s) => ({ state: { n: s.n + 1 } }) },
+  view: (s) => s,
+  currentPlayers: () => ['p0'],
+  result: () => null,
+};
+
+test('waiting seat in an advanced running match gets not_seated, not stale', async () => {
+  const net = createMemoryNetwork();
+  const host = createHostSession({
+    games: [counter], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1,
+  });
+  host.chooseGame('count');
+  const join = async (name: string) => {
+    const ch: Channel = await net.guest().connect('ABC234');
+    const got: any[] = [];
+    ch.onMessage((m) => got.push(m));
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { count: 1 }, name });
+    await flush();
+    return { ch, got };
+  };
+  await join('Ana');
+  host.start();
+  host.move('bump');
+  host.move('bump');
+  assert.equal(host.matchState()!.turnSeq, 2);
+  const bo = await join('Bo');
+  bo.ch.send({ t: 'move', name: 'bump', turnSeq: 0 });
+  await flush();
+  assert.deepEqual(bo.got.at(-1), { t: 'rejected', code: 'not_seated' });
+});
+
+// `bid` is per-player and only checked while `mode` is 'bids'; null is not allowed.
+const bidding: GameDefinition<{ n: number }> = {
+  ...simple('bid', 2, 6),
+  options: [
+    { kind: 'choice', key: 'mode', label: 'Mode', default: 'plain', choices: [{ value: 'plain', label: 'Plain' }, { value: 'bids', label: 'Bids' }] },
+    { kind: 'number', key: 'bid', label: 'Bid', min: 1, max: 9, step: 1, default: null, perPlayer: true, visibleWhen: { key: 'mode', in: ['bids'] } },
+  ],
+};
+
+test('playAgain checks the match options against the new roster', async () => {
+  const net = createMemoryNetwork();
+  const host = createHostSession({
+    games: [bidding], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1,
+  });
+  const join = async (name: string) => {
+    const ch: Channel = await net.guest().connect('ABC234');
+    const got: any[] = [];
+    ch.onMessage((m) => got.push(m));
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { bid: 1 }, name });
+    await flush();
+    return { ch, got };
+  };
+  await join('Ana');
+  const cy = await join('Cy');
+  // Chosen while p2 (Cy) is present, so the room's values hold a bid for p2.
+  assert.deepEqual(host.chooseGame('bid', { mode: 'bids', bid: { p0: 1, p1: 2, p2: 3 } }), { ok: true });
+  net.drop(cy.ch.peerId);
+  await flush();
+  assert.deepEqual(host.start(), { ok: true });
+  assert.deepEqual(Object.keys((host.matchState()!.options as any).bid), ['p0', 'p1']);
+  host.move('bump');
+  await flush();
+  // A newcomer takes id p2; the finished match has no bid for p2.
+  await join('Di');
+  const before = host.matchState();
+  assert.deepEqual(host.playAgain(), { ok: false, reason: 'invalid_options' });
+  assert.equal(host.matchState(), before);
+});
+
+const timedGame = (): GameDefinition<{ cur: number; out: string[] }> => {
+  const order = ['p0', 'p1', 'p2'];
+  const next = (s: { cur: number; out: string[] }) => {
+    let c = s.cur;
+    do c = (c + 1) % 3; while (s.out.includes(order[c]!));
+    return c;
+  };
+  return {
+    id: 'trio', version: 1, minPlayers: 2, maxPlayers: 6, options: [],
+    setup: () => ({ cur: 0, out: [] }),
+    moves: { pass: (s) => ({ state: { ...s, cur: next(s) } }) },
+    view: (s) => s,
+    currentPlayers: (s) => [order[s.cur]!],
+    result: () => null,
+    turnTimeoutMs: () => 10_000,
+    onTimeout: (s) => ({ state: { ...s, cur: next(s) } }),
+    onResign: (s, ctx) => {
+      const out = [...s.out, ctx.player];
+      const st = { cur: s.cur, out };
+      return { state: order[s.cur] === ctx.player ? { ...st, cur: next(st) } : st };
+    },
+  };
+};
+
+test('a resigned player who disconnects does not pause the timer; an active one does', async () => {
+  const net = createMemoryNetwork();
+  const clock = createFakeClock();
+  const host = createHostSession({
+    games: [timedGame()], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
+  });
+  host.chooseGame('trio');
+  const join = async (name: string) => {
+    const ch: Channel = await net.guest().connect('ABC234');
+    const got: any[] = [];
+    ch.onMessage((m) => got.push(m));
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { trio: 1 }, name });
+    await flush();
+    return { ch, got };
+  };
+  const ana = await join('Ana');
+  const bo = await join('Bo');
+  assert.deepEqual(host.start(), { ok: true });
+  await flush();
+  bo.ch.send({ t: 'move', name: 'resign', turnSeq: 0 });
+  await flush();
+  assert.deepEqual(host.matchState()!.left, ['p2']);
+  net.drop(bo.ch.peerId);
+  await flush();
+  assert.equal(host.snapshot()!.timer.paused, false);
+  const seq = host.matchState()!.turnSeq;
+  clock.advance(10_000);
+  assert.equal(host.matchState()!.turnSeq, seq + 1);
+  net.drop(ana.ch.peerId);
+  await flush();
+  assert.equal(host.snapshot()!.timer.paused, true);
+  clock.advance(60_000);
+  assert.equal(host.matchState()!.turnSeq, seq + 1);
+});
+
+test('a retained offline non-player does not pause the replayed match timer', async () => {
+  const net = createMemoryNetwork();
+  const clock = createFakeClock();
+  const timed: GameDefinition<{ n: number }> = { ...simple('tfish', 2, 6), turnTimeoutMs: () => 10_000 };
+  const host = createHostSession({
+    games: [timed], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
+  });
+  host.chooseGame('tfish');
+  const join = async (name: string) => {
+    const ch: Channel = await net.guest().connect('ABC234');
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { tfish: 1 }, name });
+    await flush();
+    return { ch };
+  };
+  const ana = await join('Ana');
+  host.start();
+  host.move('bump');
+  net.drop(ana.ch.peerId);
+  await flush();
+  await join('Bo');
+  assert.deepEqual(host.playAgain(), { ok: true });
+  assert.deepEqual(host.lobby().seats.map((s) => [s.id, s.connected]), [['p0', true], ['p1', false], ['p2', true]]);
+  assert.deepEqual(host.lobby().matchPlayers, ['p0', 'p2']);
+  assert.equal(host.snapshot()!.timer.paused, false);
+  clock.advance(4000);
+  assert.equal(host.snapshot()!.timer.remainingMs, 6000);
+});
+
+test('clearing a finished match by setOptions drops offline seats too', async () => {
+  const { host, net, ana } = await running();
+  host.move('bump');
+  await flush();
+  net.drop(ana.ch.peerId);
+  await flush();
+  assert.deepEqual(host.setOptions({ rounds: 2 }), { ok: true });
+  assert.deepEqual(host.lobby().seats.map((s) => s.id), ['p0']);
+});
