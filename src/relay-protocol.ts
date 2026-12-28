@@ -34,7 +34,7 @@ export interface RoomInfo {
   gameId?: string;
 }
 
-/** A game id names the game a room plays: lowercase letters, digits and dashes. */
+/** The id a host registers with the relay (`ROOM_ID` today): lowercase letters, digits and dashes. */
 export function isGameId(v: unknown): v is string {
   return typeof v === 'string' && /^[a-z0-9-]{1,32}$/.test(v);
 }

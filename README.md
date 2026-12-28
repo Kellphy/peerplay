@@ -8,9 +8,10 @@
 
 A game is a pure TypeScript module. One phone hosts: it owns the authoritative match state, validates every move and sends each player only their own view. Other phones join with a six-character room code. The service never sees game logic and keeps no database.
 
-- Up to 6 seats per room (a game may allow fewer). The host is always `p0`; guests get `p1`, `p2`, … in join order.
-- A disconnect never ends a match and never awards a win. The turn timer pauses while any seated player is away, and players can rejoin their seat.
-- If the host app is closed mid-match, the match, seats and remaining timer time come back when it is reopened.
+- A room is not bound to one game. The host picks a game and options, starts, plays again or goes back to the room, all under one room code.
+- Up to 6 seats per room (a game may need fewer to start). The host is always `p0`; guests get `p1`, `p2`, … in join order.
+- A disconnect never ends a match and never awards a win. The turn timer pauses while a match player is away (unless they resigned and left), and players can rejoin their seat.
+- If the host app is closed mid-match, the room, the running match, seats and remaining timer time come back when it is reopened.
 - No test framework or build step: Node 24 runs the TypeScript directly.
 
 ## Quick start
@@ -32,7 +33,7 @@ const net = createMemoryNetwork();
 const clock = createFakeClock();
 
 const host = createHostSession({
-  game: ticTacToe,
+  games: [ticTacToe],             // every game this room can play
   roomCode: 'ABC234',
   hostName: 'Ann',
   transport: net.host('ABC234'),
@@ -45,13 +46,14 @@ const guest = createGuestSession({
   connector: net.guest(),
   roomCode: 'ABC234',
   name: 'Bo',
-  game: { id: ticTacToe.id, version: ticTacToe.version },
+  games: { [ticTacToe.id]: ticTacToe.version }, // the games this guest has
   store: createMemoryStore(),
   clock,
 });
 
 await guest.connect();          // { ok: true, seat: 'p1' }
-host.start();
+host.chooseGame('tic-tac-toe'); // { ok: true }
+host.start();                   // { ok: true }, or { ok: false, reason } (see host.canStart())
 host.move('place', { cell: 4 }); // the host plays as p0
 await flush();                   // messages travel asynchronously
 guest.move('place', { cell: 0 });
@@ -96,7 +98,7 @@ const saved = await loadStoredHost(store, savedCode);            // from 'peerpl
 const { transport } = await openHost(cfg, {
   rng, hostMode: 'auto', serverMode, roomCode: savedCode, hostSecret: saved?.hostSecret,
 });
-const host = await restoreHostSession({ game, roomCode: savedCode, hostName, transport, store, clock, connectionMode });
+const host = await restoreHostSession({ games, roomCode: savedCode, hostName, transport, store, clock, connectionMode });
 // null: nothing valid was saved; close `transport` and start a new room instead.
 ```
 

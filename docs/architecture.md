@@ -21,7 +21,9 @@ Only `src/transports/peerjs.ts` imports PeerJS.
 
 ## Seats and trust
 
-The host is always `p0`; guests get `p1`, `p2`, … in join order, at most 6 seats in total. Each seat has a secret token. A guest stores it and sends it on reconnect to reclaim the seat. A stranger without a token is refused once the match starts (`match_started`); a full room refuses with `room_full`. Guests cannot cheat: the host validates every move and sends each player only `view(state, viewer)`.
+The host is always `p0`; guests get `p1`, `p2`, … in join order, at most 6 seats in total at all times. Each seat has a secret token. A guest stores it and sends it on reconnect to reclaim the seat. A stranger may join at any time, also during a match (see Rooms). When the room is full, the host evicts the lowest-numbered offline guest that is not a member of a running match; that seat's token stops working. Only when no seat can be evicted is the newcomer refused with `room_full`. Guests cannot cheat: the host validates every move and sends each player only `view(state, viewer)`.
+
+The `hello` is checked in this order: a `protocol` other than `PROTOCOL_VERSION` (2) is refused with `version_mismatch` before any other field is looked at; a malformed hello gets `bad_hello`. The hello lists the guest's games as `{ [id]: version }`; a guest is never refused for its games.
 
 Messages are validated on arrival. Garbage, wrong types and guest messages over 64 KiB are dropped, and the host keeps running. Exceptions in game code, listeners or transports are isolated and reported through the optional `onError`.
 
@@ -64,15 +66,32 @@ The first host to register a code gets a random **host secret** from the service
 
 ## Disconnects, timer, persistence
 
-A disconnect never ends a match and never awards a win. While any seated player is disconnected the turn timer pauses; it resumes with the same remaining time. Before a match starts, a guest who leaves simply gives up the seat.
+A disconnect never ends a match and never awards a win. While a match player who has not left (`left`) is disconnected, the turn timer pauses; it resumes with the same remaining time. Outside a match, a guest who leaves keeps the seat offline until the host goes back to the room or changes the game after a result.
 
-The host saves its state through a `KeyValueStore` after each change, on a 2 s interval while a timer runs, on `persistNow()` and on `close()` (which returns a promise that resolves after that final write). `restoreHostSession` brings back the match, seats, tokens and the timer's **remaining** time.
+The host saves its state through a `KeyValueStore` after each change, on a 2 s interval while a timer runs, on `persistNow()` and on `close()` (which returns a promise that resolves after that final write). The record is `v: 2`, keyed by room code; older `v: 1` records are ignored, as are records with more than 6 seats or malformed players. Only a **running** match is saved; a finished one is not. `restoreHostSession` brings back the room (seats, tokens, current game and options) and the running match with the timer's **remaining** time. If the saved match's game is no longer in `games`, or has another version, the room comes back without the match and without a current game.
 
 To resume after the host app restarts, the app needs the same room code and its host secret: it remembers the code itself (the engine has no listing of saved rooms), reads the secret with `loadStoredHost(store, code)`, re-opens the room with `openHost(cfg, { ..., roomCode, hostSecret })` and passes that transport to `restoreHostSession`. Guests keep retrying the same code and reclaim their seats with their tokens. See the README for the code.
 
-## Rematch
+## Rooms
 
-After a result, every **connected** seated player must vote (`rematch()`), and at least `minPlayers` seats must be connected; the new match starts as soon as that holds (also when a seat that had not voted disconnects). Votes are listed in `rematchVotes` in snapshots and reset when the match changes.
+A **room** is the code, the seats and the host's registry of games (`HostConfig.games`). A **match** is one game played in it. The room has a nullable current game; `LobbyInfo` shows it as `gameId`/`gameVersion`/`options`, with `status` `'none' | 'running' | 'result'` and `matchPlayers` (empty when `status` is `'none'`).
+
+Only the host configures and starts games; guests have no message for it.
+
+- `chooseGame(gameId, options?)` sets the current game (options default to the schema's defaults). `setOptions(values)` changes its options.
+- `canStart(gameId?)` answers exactly what `start()` would: `closed`, `match_running`, `no_game`, `unknown_game`, `invalid_options`, `too_few_players`, `too_many_players` or `missing_game` (a connected guest's hello lacks the game at the host's version; `lacking(gameId)` lists them). The game's `minPlayers..maxPlayers` is checked only here.
+- `start()` seats every connected player in the match.
+- `playAgain()` starts a new match of the same game after a result (same checks, plus `no_result`).
+- `backToRoom()` ends the match. After a result it goes back to the room; while running it is **End game** and sends no result. Guests see it as a lobby change from `'running'` to `'none'`. A running turn timer stops.
+- Back in the room, and when `chooseGame`/`setOptions` run after a result, the finished match is cleared (`status: 'none'`) and offline guests are dropped.
+
+Guests clear their snapshot on any lobby or welcome with `status: 'none'`.
+
+A guest who joins during a match gets a **waiting** seat: it is not in `matchPlayers`, receives lobby and presence but no updates, and its moves are rejected with `not_seated`. A waiting seat that drops is removed at once. It plays from the next `start` or `playAgain`.
+
+## Resign
+
+`resign` is a built-in move. Without `onResign` it ends the match; the others win. A game with `onResign` (useful for 3+ players) decides what happens; the resigner is added to `left`, cannot move again, and the game's `result` decides when the match ends. See [Writing a game](writing-a-game.md#resign).
 
 ## Relay
 
@@ -80,8 +99,8 @@ The service relays frames between a room's host and guests. Frames over 64 KiB a
 
 | Endpoint / frame | Meaning |
 | --- | --- |
-| `GET /api/rooms/:code` | `200 { mode, hostOnline, gameId? }` while the room exists or is reserved; `404` otherwise. |
-| host `{ t: 'join', room, role: 'host', mode, secret?, gameId? }` | Registers or re-opens a room; answered `{ t: 'joined', secret }` or `{ t: 'error', reason: 'room_taken' \| 'bad_code' }`. |
+| `GET /api/rooms/:code` | `200 { mode, hostOnline, gameId? }` while the room exists or is reserved (`gameId` is `'room'` for current hosts); `404` otherwise. |
+| host `{ t: 'join', room, role: 'host', mode, secret?, gameId? }` | Registers or re-opens a room; the host sends `gameId: ROOM_ID` (`'room'`). Answered `{ t: 'joined', secret }` or `{ t: 'error', reason: 'room_taken' \| 'bad_code' }`. |
 | guest `{ t: 'join', room, role: 'guest', clientId }` | Answered `{ t: 'joined' }` or `error` with `no_room`, `relay_disabled`, `host_away` or `bad_code`. |
 | `{ t: 'host-away' }` | Sent to relay guests when the host's socket drops; the guest socket is then closed. |
 

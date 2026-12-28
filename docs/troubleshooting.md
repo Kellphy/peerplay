@@ -24,11 +24,11 @@ The turn timer pauses while any seated player is disconnected, and resumes with 
 
 ## A guest cannot rejoin
 
-A returning guest uses a token stored on their device. If the match has started and the token is lost, the seat cannot be claimed (`match_started`). Rooms with all seats taken answer `room_full`.
+A returning guest uses a token stored on their device. If the token is lost, the guest joins as a new seat (during a match it waits for the next one). A full room evicts the lowest-numbered offline guest outside the running match, and that guest's token stops working; only when no seat can be evicted does the room answer `room_full`.
 
 ## The host closed the app
 
-Reopen it and resume the saved room: the app re-opens the **same room code** with its saved host secret (`openHost` with `roomCode` and `hostSecret`, see the README) and calls `restoreHostSession`. That brings back the match, seats and the remaining timer time; guests reconnect on their own and reclaim their seats. Opening a new room instead gives a new code, and guests cannot follow it.
+Reopen it and resume the saved room: the app re-opens the **same room code** with its saved host secret (`openHost` with `roomCode` and `hostSecret`, see the README) and calls `restoreHostSession`. That brings back the room, the running match, seats and the remaining timer time; guests reconnect on their own and reclaim their seats. Opening a new room instead gives a new code, and guests cannot follow it.
 
 If the host comes back within 3 minutes (`HOST_GRACE_MS` on the service) the code is still reserved for it. After that, the saved secret still re-opens the code unless another host took it in between (`room_taken`).
 
@@ -40,6 +40,6 @@ The service does not know that code: it was mistyped, or the host has been gone 
 
 Someone else registered the code after the reservation ended. Start a new room.
 
-## Rematch does not start
+## Play again is refused
 
-Every connected player must vote, and at least the game's minimum number of players must be connected. In a 2-player game with the guest offline, wait for the guest to return.
+Only the host starts games. `playAgain()` and `start()` answer a reason: `too_few_players` (wait for an offline guest to return), `missing_game` (a guest lacks the game at the host's version; `lacking(gameId)` lists them) and so on. `canStart()` gives the same answer in advance.

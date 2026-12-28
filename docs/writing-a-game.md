@@ -1,6 +1,6 @@
 # Writing a game
 
-A game is a pure `GameDefinition<S>` object; `S` is your state type. The engine owns seats, networking, the turn timer, persistence and rematches. This guide walks through [`examples/tic-tac-toe.ts`](../examples/tic-tac-toe.ts).
+A game is a pure `GameDefinition<S>` object; `S` is your state type. The engine owns seats, networking, the turn timer, persistence and the room around the match. This guide walks through [`examples/tic-tac-toe.ts`](../examples/tic-tac-toe.ts).
 
 ## Rules for game code
 
@@ -18,7 +18,7 @@ minPlayers: 2,
 maxPlayers: 2,
 ```
 
-`id` and `version` must match on host and guests; otherwise the host refuses the guest with `version_mismatch`. Bump `version` when state or moves change incompatibly. `maxPlayers` may be at most 6 (`MAX_SEATS`); a full room refuses newcomers with `room_full`.
+`id` and `version` are checked per game when the host starts it, not when a guest joins: each guest's hello lists the games it has, and `start` is refused with `missing_game` while a connected guest lacks this `id` at the host's `version`. Bump `version` when state or moves change incompatibly. `maxPlayers` may be at most 6 (`MAX_SEATS`); `minPlayers..maxPlayers` is checked only at `start` and `playAgain` (`too_few_players`, `too_many_players`).
 
 ## 2. Options
 
@@ -28,7 +28,7 @@ options: [
 ],
 ```
 
-Options are a schema the host's lobby fills in. Field kinds are `choice`, `number` and `toggle`; `choice` and `number` can be `perPlayer`, and any field can be hidden with `visibleWhen`. A condition is `{ key, in }` (a plain value is in the list; never true for a per-player field), `{ key, someIn }` (the value, or any player's value, is in the list), `{ key, everyIn }` (the value, or every player's value, is in the list), or `{ all: [...] }` / `{ any: [...] }` of conditions. Hidden fields are not validated. Here `null` (with `offLabel`) means "no timer". The host calls `setOptions` before `start`; values are validated against the schema.
+Options are a schema the host's lobby fills in. Field kinds are `choice`, `number` and `toggle`; `choice` and `number` can be `perPlayer`, and any field can be hidden with `visibleWhen`. A condition is `{ key, in }` (a plain value is in the list; never true for a per-player field), `{ key, someIn }` (the value, or any player's value, is in the list), `{ key, everyIn }` (the value, or every player's value, is in the list), or `{ all: [...] }` / `{ any: [...] }` of conditions. Hidden fields are not validated. Here `null` (with `offLabel`) means "no timer". The host calls `chooseGame(id, options?)` or `setOptions` before `start`; values are validated against the schema.
 
 ## 3. Setup
 
@@ -73,16 +73,22 @@ turnTimeoutMs: (_state, options) => (typeof options.timer === 'number' ? options
 onTimeout: (state, ctx) => ({ state: /* pass the turn */ }),
 ```
 
-When the timer runs out, `onTimeout` runs like a move made by the current player. The timer pauses while any seated player is disconnected, and its remaining time survives a host restart.
+When the timer runs out, `onTimeout` runs like a move made by the current player. The timer pauses while a match player who has not left is disconnected, and its remaining time survives a host restart.
+
+## Resign
+
+`resign` is a built-in move every player may send. By default it ends the match at once: the other players win with reason `'resign'`.
+
+A game for 3+ players can let one player drop out instead with `onResign(state, ctx)`. It runs like a move by `ctx.player` (the resigner) and returns a `MoveOutcome`. The engine then adds the resigner to `left` (in `MatchState` and snapshots); a left player cannot move or resign again (`left`). Your `currentPlayers` must skip left players, and your `result` decides when the match ends (for example when one player remains).
 
 ## 7. Running it
 
-Create a `HostSession` with `createHostSession` and guests with `createGuestSession` (see the [README](../README.md#quick-start)). The host:
+Create a `HostSession` with `createHostSession({ games: [...], ... })` and guests with `createGuestSession({ games: { [id]: version }, ... })` (see the [README](../README.md#quick-start)). The host:
 
-- `start()` once enough players have joined; `move(name, args)` plays as `p0`; `snapshot()` returns the host's own view.
+- `chooseGame(id, options?)` picks the game; `canStart()` tells why `start()` would fail; `start()` begins the match; `move(name, args)` plays as `p0`; `snapshot()` returns the host's own view.
+- `playAgain()` after a result starts a new match of the same game. `backToRoom()` returns to the room after a result, or ends a running match early (no result is sent).
 - Pass `onError` to hear about exceptions thrown by game code, callbacks or the transport; they never crash the session.
-- Call `persistNow()` to flush the saved state (for example when the app goes to the background). The host also saves after changes and every 2 s while a timer runs. After a restart, `restoreHostSession(config)` (from `peerplay`, same config as `createHostSession` minus `options` and `seed`) rebuilds the session from the store, or resolves to `null` if nothing valid is saved.
-- Rematch: after a result, `rematch()` (host) or a guest's `rematch()` casts a vote. The new match starts only when **every connected seated player** has voted and at least `minPlayers` seats are connected; the votes appear as `rematchVotes` in snapshots.
+- Call `persistNow()` to flush the saved state (for example when the app goes to the background). The host also saves after changes and every 2 s while a timer runs. After a restart, `restoreHostSession(config)` (from `peerplay`, same config as `createHostSession` minus `seed`) rebuilds the room from the store, or resolves to `null` if nothing valid is saved. A running match comes back only if its game and version are still in `games`.
 
 ## 8. Testing without phones
 
