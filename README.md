@@ -2,7 +2,7 @@
 
 **Turn-based multiplayer games, phone to phone.** The host's device runs the game; a tiny service only introduces players.
 
-[![Version 0.1.0](assets/version.svg)](CHANGELOG.md) [![MIT license](assets/license.svg)](LICENSE)
+[![Version 0.2.0](assets/version.svg)](CHANGELOG.md) [![MIT license](assets/license.svg)](LICENSE)
 
 [Quick start](#quick-start) · [Connection modes](#connection-modes) · [Guides](#guides)
 
@@ -87,7 +87,11 @@ fetchServerMode(cfg: { baseUrl: string }): Promise<ConnectionMode>
 createGuestConnector(cfg, clock, { directTimeoutMs: 6000, onDirectFailed: (cause) => console.info('direct failed:', cause) });
 ```
 
-Each connected guest seat in `LobbyInfo.seats` and `PlayerSnapshot.seats` carries `transport?: 'direct' | 'relay'`: the link that guest is attached through right now (updated when it reconnects over the other one). It is unset for the host seat, offline seats and in-memory links.
+Each connected guest seat in `LobbyInfo.seats` (the whole room) and `PlayerSnapshot.seats` (the match's players only) carries `transport?: 'direct' | 'relay'`: the link that guest is attached through right now (updated when it reconnects over the other one). It is unset for the host seat, offline seats and in-memory links.
+
+Before a guest joins, check the host's version through the room lookup: `fetchRoomInfo(cfg, code)` returns the host's `gameId`, which current hosts set to `ROOM_ID` (`'room'`). A pre-rooms host has another value and silently ignores new guests, so show an "update the app" message instead of connecting.
+
+A guest's `ended` event is terminal: `'closed'` (the host closed the room) or `'expired'` (the room no longer exists on the service while the guest was reconnecting). Other drops reconnect on their own; `seat()` and the `seat` event tell the app its (possibly new) seat after each reconnect.
 
 #### Resuming after the host app restarts
 
@@ -102,7 +106,7 @@ const host = await restoreHostSession({ games, roomCode: savedCode, hostName, tr
 // null: nothing valid was saved; close `transport` and start a new room instead.
 ```
 
-With `roomCode`, `openHost` never picks another code: `room_taken` (someone else holds it) and `bad_code` are errors. Guests keep retrying the old code; those whose seats were restored reclaim them with their tokens. The service keeps a room reserved for its host for 3 minutes (`HOST_GRACE_MS`); after that the code is free again and the saved secret still re-opens it unless someone else took it.
+With `roomCode`, `openHost` never picks another code: `room_taken` (someone else holds it) and `bad_code` are errors. Guests keep retrying the old code while it is reserved; those whose seats were restored reclaim them with their tokens. The service keeps a room reserved for its host for 3 minutes (`HOST_GRACE_MS`); after that the code is free again (retrying guests end with `'expired'`) and the saved secret still re-opens it unless someone else took it.
 
 The [architecture guide](docs/architecture.md) explains how the pieces fit.
 

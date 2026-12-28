@@ -52,7 +52,7 @@ moves: {
 
 Each move receives the state, untrusted `args` from a phone, and a context (`player`, `players`, `options`, `rng`, `now`). Validate everything: return `{ rejected: { code } }` for illegal input. A move may also return `events` (`{ type, data?, to? }`); `to` limits an event to some players.
 
-The engine, not your game, rejects moves from players who are not in `currentPlayers`, and moves carrying a stale `turnSeq` (a re-sent move after a reconnect is applied once and answered with `stale`). A move that throws is treated as `invalid_move`; the host keeps running and reports the error through the optional `onError` callback.
+The engine, not your game, rejects moves from players who are not in `currentPlayers`, moves carrying a stale `turnSeq` (a re-sent move after a reconnect is applied once and answered with `stale`), and moves naming another match (`wrong_match`: a late move from an earlier match never reaches the next one, which starts at `turnSeq` 0 again). A move that throws is treated as `invalid_move`; the host keeps running and reports the error through the optional `onError` callback.
 
 ## 5. Views, turns and results
 
@@ -86,9 +86,12 @@ A game for 3+ players can let one player drop out instead with `onResign(state, 
 Create a `HostSession` with `createHostSession({ games: [...], ... })` and guests with `createGuestSession({ games: { [id]: version }, ... })` (see the [README](../README.md#quick-start)). The host:
 
 - `chooseGame(id, options?)` picks the game; `canStart()` tells why `start()` would fail; `start()` begins the match; `move(name, args)` plays as `p0`; `snapshot()` returns the host's own view.
-- `playAgain()` after a result starts a new match of the same game. `backToRoom()` returns to the room after a result, or ends a running match early (no result is sent).
+- `playAgain()` after a result starts a new match of the same game; `canPlayAgain()` tells why it would fail. `backToRoom()` returns to the room after a result, or ends a running match early (no result is sent). Host `lobby`/`update` listeners may call these directly: the engine publishes the result to everyone first.
+- Per-player option values (`perPlayer` fields) belong to a seat and are dropped when it leaves the room; a newcomer starts from the field's default.
 - Pass `onError` to hear about exceptions thrown by game code, callbacks or the transport; they never crash the session.
-- Call `persistNow()` to flush the saved state (for example when the app goes to the background). The host also saves after changes and every 2 s while a timer runs. After a restart, `restoreHostSession(config)` (from `peerplay`, same config as `createHostSession` minus `seed`) rebuilds the room from the store, or resolves to `null` if nothing valid is saved. A running match comes back only if its game and version are still in `games`.
+- The room is saved as soon as it is created. Call `persistNow()` to flush the saved state (for example when the app goes to the background). The host also saves after changes and every 2 s while a timer runs. After a restart, `restoreHostSession(config)` (from `peerplay`, same config as `createHostSession` minus `seed`) rebuilds the room from the store, or resolves to `null` if nothing valid is saved. A running match comes back only if its game and version are still in `games`; a finished match is never saved.
+
+Guests: `seat()` is the current seat id (the `seat` event fires when a reconnect gets a different one), `snapshot()` is `null` whenever the guest is not a player of the current match, and the `ended` event (`'closed'` when the host closed the room, `'expired'` when the room no longer exists) means the session is over: go back to the start screen. A returning player whose app no longer has the running game at its version is refused with `game_mismatch`.
 
 ## 8. Testing without phones
 

@@ -4,22 +4,29 @@
 
 Rooms.
 
-**Breaking:** protocol 2 and host record v2. Apps must update host and guests together; older apps get `refused` `version_mismatch`, and saved v1 host records are ignored. `HostConfig.game`/`options`, `GuestConfig.game`, `rematch()` and the `match_started` refusal are removed.
+**Breaking:** protocol 2 and host record v2. Apps must update host and guests together; a pre-rooms guest gets `refused` `version_mismatch`, and saved v1 host records are ignored. A pre-rooms **host** silently drops a protocol-2 hello: detect it before joining with the relay room lookup (`fetchRoomInfo(cfg, code)`; `gameId !== ROOM_ID` means an old host) and show an update message.
+
+Removed: `HostConfig.game`/`options`, `GuestConfig.game`, `rematch()`, the `match_started` refusal, `LobbyInfo.started`, `PlayerSnapshot.rematchVotes`, and the `gameId` option of `openHost` (`OpenHostOptions`) and `createRelayHost` (`RelayHostOptions`), which now always register `ROOM_ID`.
 
 - A room is not bound to one game. `HostConfig.games` is a registry; the host picks the current game with `chooseGame(gameId, options?)`, checks it with `canStart(gameId?)` (same answer as `start`), sees guests without it through `lacking(gameId)`, and starts with `start()`.
-- `LobbyInfo` carries `gameId`, `gameVersion`, `options`, `status` (`none`, `running`, `result`) and `matchPlayers`.
-- Host-only `playAgain()` replaces rematch votes; it checks the game's own options and player range again.
+- `LobbyInfo` carries `gameId`, `gameVersion`, `options`, `status` (`none`, `running`, `result`), `matchId` and `matchPlayers`. `LobbyInfo.seats` is the room roster; `PlayerSnapshot.seats` lists only the match's players (a player whose seat was later evicted keeps their name, shown offline).
+- Every match has a unique `matchId` (`MatchState.matchId`, `PlayerSnapshot.matchId`, `LobbyInfo.matchId`; kept across a restore). Guest `move` messages carry it, and the host rejects a move or resign for another match with `wrong_match`, so a late move cannot reach the next match.
+- Host-only `playAgain()` replaces rematch votes; it checks the game's own options and player range again. `canPlayAgain()` answers exactly what `playAgain()` would, with the options the lobby shows.
+- Per-player option values leave with their seat, so a newcomer who gets a reused seat id starts from the default. `lobby().options` is checked against the connected seats.
 - `backToRoom()` returns from a result to the room, or ends a running match early (silent: guests see `status` go from `running` to `none`). It stops a running turn timer.
 - `chooseGame` and `setOptions` after a result clear the finished match.
-- Guests drop their snapshot when the room has no match.
+- Host `lobby`/`update` listeners run after the change that caused them is fully published, so a listener may call `backToRoom()` or `playAgain()` on a result without hiding it from anyone.
+- Guests drop their snapshot (before the `connection`/`lobby` events) when the room has no match, another match, or a match without them. `GuestSession.seat()` and the `seat` event give the current seat id after every welcome (a reconnect may land on a new one).
+- `HostSession.close()` sends a terminal `{ t: 'bye', reason: 'closed' }`. Guests stop retrying and emit `ended` with `'closed'` (`GuestSession.ended()`); a relay `no_room` while reconnecting after a welcome ends them with `'expired'`. Other drops stay resumable.
+- New refusal `game_mismatch`: a returning player of the running match whose hello lacks that match's game at its version. Their seat stays offline; the host can end the game.
 - Guests who join during a match get a waiting seat: they see the lobby, their moves get `not_seated`, and their seat is removed at once if they leave.
 - The room cap is 6 seats at all times; a game's `minPlayers..maxPlayers` is checked only at `start` / `playAgain`.
-- A full room evicts an offline seat that is not in the running match instead of refusing the join; a member of a running match is never evicted.
+- A full room evicts the lowest-numbered offline seat that is not in the running match instead of refusing the join; a member of a running match is never evicted.
 - Games may define `onResign`: one player can drop out of a 3+ player match, recorded in `MatchState.left` and the snapshot's `left`. Left players cannot move or resign again.
 - The turn timer pauses only for offline match players not in `left`.
-- Protocol 2: `hello` carries the guest's `games` (`{ id: version }`).
-- Host record v2, keyed by room. Only running matches are saved. Restore keeps the room, drops waiting seats, and clears the current game when it is no longer in `games` or has another version.
-- Relay hosts register the fixed id `ROOM_ID` (`"room"`).
+- Protocol 2: `hello` carries the guest's `games` (`{ id: version }`). Host messages are validated field by field (lobby, snapshot and seat fields included).
+- Host record v2, keyed by room, saved as soon as the room is created. Only running matches are saved, so a finished match never comes back. Restore keeps the room (seats, tokens, current game and options, match-id counter), drops waiting seats when a running match is restored, and clears the current game when the saved match's game is no longer in `games` or has another version. The reader ignores records for another room code or with duplicate seats, match players who are not seats, or an invalid RNG state.
+- Relay hosts register the fixed id `ROOM_ID` (`"room"`), exported from `peerplay`.
 
 ## 0.1.1 - 2026-12-17
 
