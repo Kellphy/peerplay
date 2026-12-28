@@ -31,6 +31,7 @@ export interface GameDefinition<S> {
   result(state: S, players: PlayerInfo[]): MatchResult | null;
   turnTimeoutMs?(state: S, options: OptionValues): number | null;
   onTimeout?(state: S, ctx: MoveContext): MoveOutcome<S>;
+  onResign?(state: S, ctx: MoveContext): MoveOutcome<S>;
 }
 
 export interface Clock {

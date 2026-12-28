@@ -13,6 +13,7 @@ export interface MatchState<S> {
   state: S;
   result: MatchResult | null;
   turnSeq: number;
+  left: PlayerId[];
 }
 
 export function createMatch<S>(
@@ -30,6 +31,7 @@ export function createMatch<S>(
     state,
     result: game.result(state, init.players),
     turnSeq: 0,
+    left: [],
   };
 }
 
@@ -61,7 +63,20 @@ export function applyMove<S>(
   if (match.result) return { rejected: { code: 'match_over' } };
   if (move.turnSeq !== match.turnSeq) return { rejected: { code: 'stale' } };
   if (!match.players.some((p) => p.id === player)) return { rejected: { code: 'not_seated' } };
+  if (match.left.includes(player)) return { rejected: { code: 'left' } };
   if (move.name === 'resign') {
+    if (game.onResign) {
+      const rng = createRng(match.rngState);
+      const outcome = game.onResign(match.state, {
+        player, players: match.players, options: match.options, rng, now,
+      });
+      if ('rejected' in outcome) return outcome;
+      const next = advance(game, match, rng, outcome);
+      return {
+        match: { ...next.match, left: [...match.left, player] },
+        events: [{ type: 'resign', data: { player } }, ...next.events],
+      };
+    }
     return {
       match: {
         ...match,
