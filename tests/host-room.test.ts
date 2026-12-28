@@ -336,6 +336,36 @@ test('a resigned player who disconnects does not pause the timer; an active one 
   assert.equal(host.matchState()!.turnSeq, seq + 1);
 });
 
+test('a resigned offline player of a running match keeps their seat at capacity', async () => {
+  const net = createMemoryNetwork();
+  const host = createHostSession({
+    games: [timedGame()], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1,
+  });
+  host.chooseGame('trio');
+  const join = async (name: string) => {
+    const ch: Channel = await net.guest().connect('ABC234');
+    const got: any[] = [];
+    ch.onMessage((m) => got.push(m));
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { trio: 1 }, name });
+    await flush();
+    return { ch, got };
+  };
+  await join('Ana');
+  const bo = await join('Bo');
+  assert.deepEqual(host.start(), { ok: true });
+  await flush();
+  bo.ch.send({ t: 'move', name: 'resign', turnSeq: 0 });
+  await flush();
+  net.drop(bo.ch.peerId);
+  await flush();
+  for (const n of ['W1', 'W2', 'W3']) await join(n);
+  assert.equal(host.lobby().seats.length, 6);
+  const late = await join('Late');
+  assert.deepEqual([late.got[0].t, late.got[0].reason], ['refused', 'room_full']);
+  assert.ok(host.lobby().seats.some((s) => s.id === 'p2'));
+});
+
 test('a retained offline non-player does not pause the replayed match timer', async () => {
   const net = createMemoryNetwork();
   const clock = createFakeClock();

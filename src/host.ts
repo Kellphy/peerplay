@@ -401,10 +401,9 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       }
     }
     if (seats.length >= MAX_SEATS) {
-      // An offline seat that is not an active player in a running match never blocks a join:
+      // An offline seat that is not a member of a running match (resigned members included) never blocks a join:
       // evict the lowest-numbered such seat (the longest-held one). Its token stops working.
-      const spare = seats.find((s) => s.id !== HOST_ID && !s.connected
-        && !(running() && inMatch(s.id) && !match!.left.includes(s.id)));
+      const spare = seats.find((s) => s.id !== HOST_ID && !s.connected && !(running() && inMatch(s.id)));
       if (!spare) return refuse(ch, 'room_full');
       spare.watchCancel?.();
       seats.splice(seats.indexOf(spare), 1);
