@@ -7,8 +7,8 @@ import type { KeyValueStore, PlayerId } from './types.ts';
 
 export interface StoredHost {
   v: 1;
-  gameId: string;
-  gameVersion: number;
+  gameId: string | null;
+  gameVersion: number | null;
   roomCode: string;
   connectionMode: ConnectionMode;
   options: OptionValues;
@@ -39,7 +39,8 @@ function parseStored(text: string | null): StoredHost | null {
   try {
     const v = JSON.parse(text) as StoredHost;
     if (typeof v !== 'object' || v === null || v.v !== 1) return null;
-    if (typeof v.gameId !== 'string' || typeof v.gameVersion !== 'number') return null;
+    if (v.gameId !== null && typeof v.gameId !== 'string') return null;
+    if (v.gameVersion !== null && typeof v.gameVersion !== 'number') return null;
     if (!Array.isArray(v.seats) || !v.seats.every(validSeat) || !v.seats.some((s) => s.id === 'p0')) return null;
     if (v.match !== null && !validMatch(v.match)) return null;
     if (v.started && v.match === null) return null;
@@ -59,10 +60,11 @@ export async function loadStoredHost(store: KeyValueStore, roomCode: string): Pr
   }
 }
 
-export async function restoreHostSession<S>(
-  cfg: Omit<HostConfig<S>, 'options' | 'seed'>,
-): Promise<HostSession | null> {
+export async function restoreHostSession(cfg: Omit<HostConfig, 'seed'>): Promise<HostSession | null> {
   const stored = await loadStoredHost(cfg.store, cfg.roomCode);
-  if (!stored || stored.gameId !== cfg.game.id || stored.gameVersion !== cfg.game.version) return null;
+  if (!stored) return null;
+  if (stored.gameId !== null && !cfg.games.some((g) => g.id === stored.gameId && g.version === stored.gameVersion)) {
+    return null;
+  }
   return createHostSession(cfg, stored);
 }

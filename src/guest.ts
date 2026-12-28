@@ -1,5 +1,5 @@
 import { PROTOCOL_VERSION, parseHostMessage } from './protocol.ts';
-import type { LobbyInfo, PlayerSnapshot } from './protocol.ts';
+import type { GameVersions, LobbyInfo, PlayerSnapshot } from './protocol.ts';
 import type { Channel, GuestConnector } from './transport.ts';
 import type { Clock, GameEvent, KeyValueStore, PlayerId } from './types.ts';
 
@@ -7,7 +7,7 @@ export interface GuestConfig {
   connector: GuestConnector;
   roomCode: string;
   name: string;
-  game: { id: string; version: number };
+  games: GameVersions;
   store: KeyValueStore;
   clock: Clock;
   retryDelaysMs?: number[];
@@ -24,7 +24,6 @@ export interface GuestSession {
   connect(): Promise<{ ok: true; seat: PlayerId } | { ok: false; reason: string }>;
   move(name: string, args?: unknown): void;
   presence(data: unknown): void;
-  rematch(): void;
   lobby(): LobbyInfo | null;
   snapshot(): PlayerSnapshot | null;
   connection(): GuestConnection;
@@ -231,8 +230,8 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
       scheduleRetry();
     });
     ch.send(token === null
-      ? { t: 'hello', protocol: PROTOCOL_VERSION, gameId: cfg.game.id, gameVersion: cfg.game.version, name: cfg.name }
-      : { t: 'hello', protocol: PROTOCOL_VERSION, gameId: cfg.game.id, gameVersion: cfg.game.version, name: cfg.name, token });
+      ? { t: 'hello', protocol: PROTOCOL_VERSION, games: { ...cfg.games }, name: cfg.name }
+      : { t: 'hello', protocol: PROTOCOL_VERSION, games: { ...cfg.games }, name: cfg.name, token });
   }
 
   const isUp = () => !stopped && (state === 'peered' || state === 'hosted') && channel !== null;
@@ -268,9 +267,6 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
     },
     presence(data) {
       if (isUp()) channel!.send({ t: 'presence', data });
-    },
-    rematch() {
-      if (isUp()) channel!.send({ t: 'rematch' });
     },
     lobby: () => lobbyInfo,
     snapshot: () => snap,

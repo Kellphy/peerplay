@@ -11,9 +11,10 @@ function setup() {
   const net = createMemoryNetwork();
   const clock = createFakeClock();
   const host = createHostSession({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
-    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1, options: { timer: 60 },
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
   });
+  host.chooseGame('tic-tac-toe', { timer: 60 });
   const sent: unknown[] = [];
   const closes: number[] = [];
   const ids: string[] = [];
@@ -34,7 +35,7 @@ function setup() {
     },
   };
   const mkGuest = () => createGuestSession({
-    connector, roomCode: 'ABC234', name: 'Ana', game: { id: 'tic-tac-toe', version: 1 },
+    connector, roomCode: 'ABC234', name: 'Ana', games: { 'tic-tac-toe': 1 },
     store: createMemoryStore(), clock,
   });
   return { net, clock, host, mkGuest, sent, closes, ids };
@@ -42,7 +43,7 @@ function setup() {
 
 async function hello(net: ReturnType<typeof createMemoryNetwork>, token?: string): Promise<Channel> {
   const ch = await net.guest().connect('ABC234');
-  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana', ...(token ? { token } : {}) });
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana', ...(token ? { token } : {}) });
   await flush();
   return ch;
 }
@@ -76,7 +77,7 @@ test('bye from an unseated channel is ignored', async () => {
   ch.send({ t: 'bye' });
   await flush();
   assert.equal(host.lobby().seats.length, 1);
-  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana' });
   await flush();
   assert.equal(host.lobby().seats.length, 2);
 });
@@ -147,16 +148,17 @@ test('a refused guest removes its pagehide listener', async () => {
     const net = createMemoryNetwork();
     const clock = createFakeClock();
     createHostSession({
-      game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+      games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
       store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
     });
+    for (let i = 0; i < 5; i++) await hello(net);
     const g = createGuestSession({
-      connector: net.guest(), roomCode: 'ABC234', name: 'Ana', game: { id: 'tic-tac-toe', version: 99 },
+      connector: net.guest(), roomCode: 'ABC234', name: 'Ana', games: { 'tic-tac-toe': 1 },
       store: createMemoryStore(), clock,
     });
     assert.equal(listeners, 1);
     const r = await g.connect();
-    assert.deepEqual(r, { ok: false, reason: 'version_mismatch' });
+    assert.deepEqual(r, { ok: false, reason: 'room_full' });
     assert.equal(listeners, 0);
     g.close();
     assert.equal(listeners, 0);
@@ -170,7 +172,7 @@ test('a raw channel can resume its seat with the token after bye', async () => {
   const ch = await net.guest().connect('ABC234');
   let token = '';
   ch.onMessage((m) => { if ((m as { t: string }).t === 'welcome') token = (m as { token: string }).token; });
-  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana' });
   await flush();
   host.start();
   await flush();
@@ -196,9 +198,10 @@ test('guest treats host bye like a channel close and retries', async () => {
   const net = createMemoryNetwork();
   const clock = createFakeClock();
   const host = createHostSession({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
-    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1, options: { timer: 60 },
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
   });
+  host.chooseGame('tic-tac-toe', { timer: 60 });
   let attempts = 0;
   // Hides channel close events, so only the bye message can tell the guest the host left.
   const connector: GuestConnector = {
@@ -209,7 +212,7 @@ test('guest treats host bye like a channel close and retries', async () => {
     },
   };
   const guest = createGuestSession({
-    connector, roomCode: 'ABC234', name: 'Ana', game: { id: 'tic-tac-toe', version: 1 },
+    connector, roomCode: 'ABC234', name: 'Ana', games: { 'tic-tac-toe': 1 },
     store: createMemoryStore(), clock, retryDelaysMs: [1000],
   });
   assert.equal((await guest.connect()).ok, true);

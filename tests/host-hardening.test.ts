@@ -21,9 +21,10 @@ function setup(game: GameDefinition<any> = ticTacToe, store: KeyValueStore = cre
   const net = createMemoryNetwork();
   const clock = createFakeClock();
   const host = createHostSession({
-    game, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    games: [game], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
     store, clock, connectionMode: 'auto', seed: 1, ...extra,
   });
+  host.chooseGame(game.id);
   async function open() {
     const ch: Channel = await net.guest().connect('ABC234');
     let closed = false;
@@ -34,7 +35,7 @@ function setup(game: GameDefinition<any> = ticTacToe, store: KeyValueStore = cre
     const ch: Channel = await net.guest().connect('ABC234');
     const got: any[] = [];
     ch.onMessage((m) => got.push(m));
-    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: game.id, gameVersion: game.version, name });
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { [game.id]: game.version }, name });
     await flush();
     return { ch, got };
   }
@@ -71,55 +72,6 @@ test('at most 16 pre-hello channels: the oldest is closed first', async () => {
   assert.ok(chans.slice(1).every((c) => !c.isClosed()));
 });
 
-async function finishRace(host: ReturnType<typeof createHostSession>) {
-  assert.deepEqual(host.start(), { ok: true });
-  assert.equal(host.move('end'), null);
-  assert.ok(host.snapshot()!.result);
-}
-
-test('rematch starts when every connected seat voted (3 players, one offline)', async () => {
-  const { net, host, join } = setup(raceGame);
-  const a = await join('A');
-  const b = await join('B');
-  await finishRace(host);
-  net.drop(b.ch.peerId);
-  await flush();
-  a.ch.send({ t: 'rematch' });
-  await flush();
-  assert.ok(host.snapshot()!.result);
-  host.rematch();
-  await flush();
-  assert.equal(host.snapshot()!.result, null);
-  assert.equal(a.got.at(-1).snapshot.result, null);
-});
-
-test('a voter set that becomes complete when a seat drops starts the rematch', async () => {
-  const { net, host, join } = setup(raceGame);
-  const a = await join('A');
-  const b = await join('B');
-  await finishRace(host);
-  a.ch.send({ t: 'rematch' });
-  host.rematch();
-  await flush();
-  assert.deepEqual([...host.snapshot()!.rematchVotes].sort(), ['p0', 'p1']);
-  net.drop(b.ch.peerId);
-  await flush();
-  assert.equal(host.snapshot()!.result, null);
-  assert.deepEqual(host.snapshot()!.rematchVotes, []);
-});
-
-test('2-player rematch with the guest offline does not start', async () => {
-  const { net, host, join } = setup(raceGame);
-  const a = await join('A');
-  await finishRace(host);
-  net.drop(a.ch.peerId);
-  await flush();
-  host.rematch();
-  await flush();
-  assert.ok(host.snapshot()!.result);
-  assert.deepEqual(host.snapshot()!.rematchVotes, ['p0']);
-});
-
 test('close() resolves after the final write', async () => {
   let release!: () => void;
   const writes: string[] = [];
@@ -129,6 +81,9 @@ test('close() resolves after the final write', async () => {
     remove: async () => {},
   };
   const { host } = setup(ticTacToe, store);
+  await flush();
+  release();
+  await flush();
   let done = false;
   const p = host.close().then(() => { done = true; });
   await flush();
@@ -136,7 +91,7 @@ test('close() resolves after the final write', async () => {
   release();
   await p;
   assert.equal(done, true);
-  assert.equal(writes.length, 1);
+  assert.equal(writes.length, 2);
   await host.close();
 });
 
@@ -151,7 +106,7 @@ test('hostSecret is saved and loadStoredHost reads it back; older records still 
   assert.equal((await loadStoredHost(store, 'ABC234'))!.hostSecret, undefined);
   const net = createMemoryNetwork();
   const restored = await restoreHostSession({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
     store, clock: createFakeClock(), connectionMode: 'auto',
   });
   assert.ok(restored);

@@ -10,7 +10,7 @@ const KEY = 'peerplay:host:ABC234';
 
 function base(net: ReturnType<typeof createMemoryNetwork>, store: ReturnType<typeof createMemoryStore>, clock = createFakeClock()) {
   return {
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
     store, clock, connectionMode: 'auto' as const,
   };
 }
@@ -19,7 +19,7 @@ async function connect(net: ReturnType<typeof createMemoryNetwork>, token?: stri
   const ch = await net.guest().connect('ABC234');
   const got: any[] = [];
   ch.onMessage((m) => got.push(m));
-  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana', token });
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana', token });
   await flush();
   return { ch, got };
 }
@@ -28,7 +28,8 @@ test('killed host restores match, seats, tokens and remaining timer', async () =
   const store = createMemoryStore();
   const clock = createFakeClock();
   const net1 = createMemoryNetwork();
-  const host = createHostSession({ ...base(net1, store, clock), seed: 1, options: { timer: 10 } });
+  const host = createHostSession({ ...base(net1, store, clock), seed: 1 });
+  host.chooseGame('tic-tac-toe', { timer: 10 });
   const a = await connect(net1);
   const token = a.got[0].token;
   host.start();
@@ -62,6 +63,7 @@ test('killed host restores match, seats, tokens and remaining timer', async () =
 test('reconnect with a token replaces a live channel', async () => {
   const net = createMemoryNetwork();
   const host = createHostSession({ ...base(net, createMemoryStore()), seed: 1 });
+  host.chooseGame('tic-tac-toe');
   const a = await connect(net);
   let aClosed = false;
   a.ch.onClose(() => { aClosed = true; });
@@ -77,6 +79,7 @@ test('missing data or different gameVersion restores null', async () => {
   const net = createMemoryNetwork();
   assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null);
   const host = createHostSession({ ...base(net, store), seed: 1 });
+  host.chooseGame('tic-tac-toe');
   await flush();
   await connect(net);
   await flush();
@@ -92,6 +95,7 @@ test('restore rejects corrupt or mismatched data', async () => {
   const store = createMemoryStore();
   const net = createMemoryNetwork();
   const host = createHostSession({ ...base(net, store), seed: 1 });
+  host.chooseGame('tic-tac-toe');
   await connect(net);
   await flush();
   host.close();
@@ -109,7 +113,8 @@ test('killed host (no close) restores at most one save interval of stale time', 
   const store = createMemoryStore();
   const clock = createFakeClock();
   const net1 = createMemoryNetwork();
-  const host = createHostSession({ ...base(net1, store, clock), seed: 1, options: { timer: 10 } });
+  const host = createHostSession({ ...base(net1, store, clock), seed: 1 });
+  host.chooseGame('tic-tac-toe', { timer: 10 });
   await connect(net1);
   host.start();
   clock.advance(4500);
@@ -125,7 +130,8 @@ test('persistNow writes immediately', async () => {
   const store = createMemoryStore();
   const clock = createFakeClock();
   const net = createMemoryNetwork();
-  const host = createHostSession({ ...base(net, store, clock), seed: 1, options: { timer: 10 } });
+  const host = createHostSession({ ...base(net, store, clock), seed: 1 });
+  host.chooseGame('tic-tac-toe', { timer: 10 });
   await connect(net);
   host.start();
   clock.advance(1000);
@@ -145,6 +151,7 @@ test('a store whose set rejects reports to onError and the session continues', a
   };
   const net = createMemoryNetwork();
   const host = createHostSession({ ...base(net, flaky), seed: 1, onError: (e) => errors.push(e) });
+  host.chooseGame('tic-tac-toe');
   await connect(net);
   host.start();
   await host.persistNow();
@@ -168,6 +175,7 @@ test('overlapping writes: the last state wins', async () => {
   };
   const net = createMemoryNetwork();
   const host = createHostSession({ ...base(net, slow), seed: 1 });
+  host.chooseGame('tic-tac-toe');
   const a = await connect(net);
   host.start();
   host.move('place', { cell: 4 });

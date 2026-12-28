@@ -2,15 +2,41 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGuestMessage, parseHostMessage, MAX_MESSAGE_BYTES, PROTOCOL_VERSION } from '../src/protocol.ts';
 
-const lobby = { roomCode: 'ABC234', gameId: 'g', gameVersion: 1, seats: [], options: {}, started: false, connectionMode: 'auto' };
+const lobby = {
+  roomCode: 'ABC234', gameId: 'g', gameVersion: 1, seats: [], options: {}, status: 'none', matchPlayers: [], connectionMode: 'auto',
+};
+
+test('protocol version is 2', () => {
+  assert.equal(PROTOCOL_VERSION, 2);
+});
+
+test('hello carries the guest games', () => {
+  const hello = { t: 'hello', protocol: 2, games: { dice: 1 }, name: 'B' };
+  assert.deepEqual(parseGuestMessage(hello), hello);
+  assert.equal(parseGuestMessage({ t: 'hello', protocol: 2, name: 'B' }), null);
+  assert.equal(parseGuestMessage({ t: 'hello', protocol: 2, games: 'dice', name: 'B' }), null);
+  assert.equal(parseGuestMessage({ t: 'hello', protocol: 2, games: [1], name: 'B' }), null);
+  assert.equal(parseGuestMessage({ t: 'hello', protocol: 2, games: { dice: 1.5 }, name: 'B' }), null);
+  assert.equal(parseGuestMessage({ t: 'hello', protocol: 2, games: { dice: '1' }, name: 'B' }), null);
+  assert.equal(parseGuestMessage({ t: 'rematch' }), null);
+});
+
+test('v2 host messages', () => {
+  assert.equal(parseHostMessage({ t: 'refused', reason: 'match_started' }), null);
+  assert.equal(parseHostMessage({ t: 'lobby', lobby: { ...lobby, gameId: null, gameVersion: null } })?.t, 'lobby');
+  assert.equal(parseHostMessage({ t: 'lobby', lobby: { ...lobby, status: 'started' } }), null);
+  assert.equal(parseHostMessage({ t: 'lobby', lobby: { ...lobby, gameId: 3 } }), null);
+  const snapshot = { you: 'p1', seats: [], view: {}, currentPlayers: [], result: null, turnSeq: 0, timer: { remainingMs: null, paused: false } };
+  assert.equal(parseHostMessage({ t: 'update', snapshot, events: [] }), null);
+  assert.equal(parseHostMessage({ t: 'update', snapshot: { ...snapshot, left: [] }, events: [] })?.t, 'update');
+});
 
 test('valid guest messages parse', () => {
-  const hello = { t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'g', gameVersion: 1, name: 'A' };
+  const hello = { t: 'hello', protocol: PROTOCOL_VERSION, games: { g: 1 }, name: 'A' };
   assert.deepEqual(parseGuestMessage(hello), hello);
   assert.deepEqual(parseGuestMessage(JSON.stringify({ ...hello, token: 'x' })), { ...hello, token: 'x' });
   assert.deepEqual(parseGuestMessage({ t: 'move', name: 'play', args: [1], turnSeq: 0 }), { t: 'move', name: 'play', args: [1], turnSeq: 0 });
   assert.deepEqual(parseGuestMessage({ t: 'presence', data: null }), { t: 'presence', data: null });
-  assert.deepEqual(parseGuestMessage({ t: 'rematch' }), { t: 'rematch' });
   assert.deepEqual(parseGuestMessage({ t: 'ping', extra: 1 }), { t: 'ping' });
   assert.deepEqual(parseGuestMessage({ t: 'bye', extra: 1 }), { t: 'bye' });
   assert.deepEqual(parseGuestMessage('{"t":"bye"}'), { t: 'bye' });
@@ -52,12 +78,12 @@ test('host messages', () => {
   assert.equal(parseHostMessage({ t: 'refused', reason: 'other' }), null);
   assert.deepEqual(parseHostMessage({ t: 'pong' }), { t: 'pong' });
   assert.equal(parseHostMessage({ t: 'welcome', seat: 'p1', token: 't', lobby })?.t, 'welcome');
-  assert.equal(parseHostMessage({ t: 'welcome', seat: 'p1', token: 't', lobby: { ...lobby, started: 'no' } }), null);
+  assert.equal(parseHostMessage({ t: 'welcome', seat: 'p1', token: 't', lobby: { ...lobby, status: 'no' } }), null);
   assert.equal(parseHostMessage({ t: 'lobby', lobby: null }), null);
   assert.equal(parseHostMessage({ t: 'rejected', code: 'stale' })?.t, 'rejected');
   assert.equal(parseHostMessage({ t: 'rejected', code: 3 }), null);
   assert.equal(parseHostMessage({ t: 'presence', from: 'p1', data: 1 })?.t, 'presence');
-  const snapshot = { you: 'p1', seats: [], view: {}, currentPlayers: ['p0'], result: null, turnSeq: 2, timer: { remainingMs: null, paused: false } };
+  const snapshot = { you: 'p1', seats: [], view: {}, currentPlayers: ['p0'], result: null, turnSeq: 2, timer: { remainingMs: null, paused: false }, left: [] };
   assert.equal(parseHostMessage({ t: 'update', snapshot, events: [] })?.t, 'update');
   assert.equal(parseHostMessage({ t: 'update', snapshot: { ...snapshot, turnSeq: 'x' }, events: [] }), null);
   assert.equal(parseHostMessage({ t: 'update', snapshot, events: {} }), null);
@@ -84,7 +110,7 @@ test('multibyte payload is measured in bytes, not characters', () => {
 
 test('host messages: seats and events elements are validated', () => {
   const seat = { id: 'p0', name: 'A', connected: true };
-  const snapshot = { you: 'p0', seats: [seat], view: {}, currentPlayers: [], result: null, turnSeq: 0, timer: { remainingMs: null, paused: false } };
+  const snapshot = { you: 'p0', seats: [seat], view: {}, currentPlayers: [], result: null, turnSeq: 0, timer: { remainingMs: null, paused: false }, left: [] };
   const badSeats = [[1], [null], [{ id: 'p0', name: 'A' }], [{ id: 1, name: 'A', connected: true }], [{ id: 'p0', name: 2, connected: true }], 'x'];
   for (const seats of badSeats) {
     assert.equal(parseHostMessage({ t: 'lobby', lobby: { ...lobby, seats } }), null, JSON.stringify(seats));

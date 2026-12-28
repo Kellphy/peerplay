@@ -11,12 +11,13 @@ function setup(hostExtra: { heartbeatTimeoutMs?: number } = {}, guestExtra: { he
   const net = createMemoryNetwork();
   const clock = createFakeClock();
   const host = createHostSession({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
-    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1, options: { timer: 60 }, ...hostExtra,
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1, ...hostExtra,
   });
+  host.chooseGame('tic-tac-toe', { timer: 60 });
   const ids: string[] = [];
   const mkGuest = () => createGuestSession({
-    connector: { async connect(code) { const ch = await net.guest().connect(code); ids.push(ch.peerId); return ch; } }, roomCode: 'ABC234', name: 'Ana', game: { id: 'tic-tac-toe', version: 1 },
+    connector: { async connect(code) { const ch = await net.guest().connect(code); ids.push(ch.peerId); return ch; } }, roomCode: 'ABC234', name: 'Ana', games: { 'tic-tac-toe': 1 },
     store: createMemoryStore(), clock, ...guestExtra,
   });
   return { net, clock, host, mkGuest, ids };
@@ -32,7 +33,7 @@ async function tick(clock: { advance(ms: number): void }, total: number, step = 
 test('host marks a silent guest disconnected after 15 s and pauses the timer', async () => {
   const { net, clock, host } = setup();
   const ch: Channel = await net.guest().connect('ABC234');
-  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana' });
   await flush();
   host.start();
   await flush();
@@ -82,7 +83,7 @@ test('normal play with pings never trips the timeout', async () => {
 test('host timeout is configurable', async () => {
   const { net, clock, host } = setup({ heartbeatTimeoutMs: 300 });
   const ch: Channel = await net.guest().connect('ABC234');
-  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana' });
   await flush();
   host.start();
   net.silence(ch.peerId);

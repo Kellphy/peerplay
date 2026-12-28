@@ -1,10 +1,13 @@
 import type { PlayerId, GameEvent, MatchResult } from './types.ts';
 import type { OptionValues } from './options.ts';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MAX_MESSAGE_BYTES = 65536;
 
 export type ConnectionMode = 'auto' | 'peered' | 'hosted';
+/** Games a client can play, as `{ [gameId]: version }`. */
+export type GameVersions = Record<string, number>;
+export type MatchStatus = 'none' | 'running' | 'result';
 
 export interface SeatInfo {
   id: PlayerId;
@@ -15,11 +18,15 @@ export interface SeatInfo {
 }
 export interface LobbyInfo {
   roomCode: string;
-  gameId: string;
-  gameVersion: number;
-  seats: SeatInfo[];
+  /** Current game (chosen or playing); null when none is chosen. */
+  gameId: string | null;
+  gameVersion: number | null;
+  /** Current game's options; `{}` when no game is chosen. */
   options: OptionValues;
-  started: boolean;
+  status: MatchStatus;
+  /** Players of the current match; `[]` when status is 'none'. Seats not listed are waiting. */
+  matchPlayers: PlayerId[];
+  seats: SeatInfo[];
   connectionMode: ConnectionMode;
 }
 export interface TimerInfo { remainingMs: number | null; paused: boolean }
@@ -31,20 +38,19 @@ export interface PlayerSnapshot {
   result: MatchResult | null;
   turnSeq: number;
   timer: TimerInfo;
-  rematchVotes: PlayerId[];
+  left: PlayerId[];
 }
 
 export type GuestMessage =
-  | { t: 'hello'; protocol: number; gameId: string; gameVersion: number; name: string; token?: string }
+  | { t: 'hello'; protocol: number; games: GameVersions; name: string; token?: string }
   | { t: 'move'; name: string; args?: unknown; turnSeq: number }
   | { t: 'presence'; data: unknown }
-  | { t: 'rematch' }
   | { t: 'ping' }
   | { t: 'bye' };
 
 export type HostMessage =
   | { t: 'welcome'; seat: PlayerId; token: string; lobby: LobbyInfo }
-  | { t: 'refused'; reason: 'version_mismatch' | 'room_full' | 'match_started' | 'bad_hello' }
+  | { t: 'refused'; reason: 'version_mismatch' | 'room_full' | 'bad_hello' }
   | { t: 'lobby'; lobby: LobbyInfo }
   | { t: 'update'; snapshot: PlayerSnapshot; events: GameEvent[] }
   | { t: 'rejected'; code: string }
@@ -52,7 +58,8 @@ export type HostMessage =
   | { t: 'pong' }
   | { t: 'bye' };
 
-const REFUSAL_REASONS = ['version_mismatch', 'room_full', 'match_started', 'bad_hello'];
+const REFUSAL_REASONS = ['version_mismatch', 'room_full', 'bad_hello'];
+const STATUSES = ['none', 'running', 'result'];
 
 function toObject(raw: unknown): Record<string, unknown> | null {
   let text: string;
@@ -85,12 +92,18 @@ function validSeats(v: unknown): v is SeatInfo[] {
 }
 
 function validLobby(v: unknown): v is LobbyInfo {
-  return isObj(v) && isStr(v.roomCode) && validSeats(v.seats) && typeof v.started === 'boolean';
+  return isObj(v) && isStr(v.roomCode) && validSeats(v.seats)
+    && isStr(v.status) && STATUSES.includes(v.status)
+    && (v.gameId === null || isStr(v.gameId)) && Array.isArray(v.matchPlayers);
 }
 
 function validSnapshot(v: unknown): v is PlayerSnapshot {
   return isObj(v) && isStr(v.you) && isNum(v.turnSeq) && Array.isArray(v.currentPlayers) && validSeats(v.seats)
-    && (v.rematchVotes === undefined || Array.isArray(v.rematchVotes));
+    && Array.isArray(v.left);
+}
+
+function validGames(v: unknown): v is GameVersions {
+  return isObj(v) && Object.values(v).every((n) => Number.isInteger(n));
 }
 
 export function parseGuestMessage(raw: unknown): GuestMessage | null {
@@ -98,11 +111,11 @@ export function parseGuestMessage(raw: unknown): GuestMessage | null {
   if (!m) return null;
   switch (m.t) {
     case 'hello':
-      if (!isNum(m.protocol) || !isStr(m.gameId) || !isNum(m.gameVersion) || !isStr(m.name)) return null;
+      if (!isNum(m.protocol) || !validGames(m.games) || !isStr(m.name)) return null;
       if (m.token !== undefined && !isStr(m.token)) return null;
       return m.token === undefined
-        ? { t: 'hello', protocol: m.protocol, gameId: m.gameId, gameVersion: m.gameVersion, name: m.name }
-        : { t: 'hello', protocol: m.protocol, gameId: m.gameId, gameVersion: m.gameVersion, name: m.name, token: m.token };
+        ? { t: 'hello', protocol: m.protocol, games: m.games, name: m.name }
+        : { t: 'hello', protocol: m.protocol, games: m.games, name: m.name, token: m.token };
     case 'move':
       if (!isStr(m.name) || !Number.isInteger(m.turnSeq) || (m.turnSeq as number) < 0) return null;
       return Object.hasOwn(m, 'args')
@@ -110,8 +123,6 @@ export function parseGuestMessage(raw: unknown): GuestMessage | null {
         : { t: 'move', name: m.name, turnSeq: m.turnSeq as number };
     case 'presence':
       return Object.hasOwn(m, 'data') ? { t: 'presence', data: m.data } : null;
-    case 'rematch':
-      return { t: 'rematch' };
     case 'ping':
       return { t: 'ping' };
     case 'bye':

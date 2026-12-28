@@ -127,7 +127,3 @@ export function viewFor<S>(
     turnSeq: match.turnSeq,
   };
 }
-
-export function rematch<S>(game: GameDefinition<S>, match: MatchState<S>, seed: number): MatchState<S> {
-  return createMatch(game, { seed, players: match.players, options: match.options });
-}

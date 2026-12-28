@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMatch, applyMove, applyTimeout, viewFor, rematch } from '../src/index.ts';
+import { createMatch, applyMove, applyTimeout, viewFor } from '../src/index.ts';
 import type { MatchState, MatchResult, GameDefinition } from '../src/index.ts';
 import { ticTacToe, type TttState } from '../examples/tic-tac-toe.ts';
 
@@ -68,15 +68,6 @@ test('JSON round trip behaves identically', () => {
   const m = ok(place(fresh(), 'p0', 4));
   const copy = JSON.parse(JSON.stringify(m)) as MatchState<TttState>;
   assert.deepEqual(place(copy, 'p1', 0), place(m, 'p1', 0));
-});
-
-test('rematch', () => {
-  const m = ok(place(fresh(10), 'p0', 4));
-  const r = rematch(ticTacToe, m, 2);
-  assert.equal(r.turnSeq, 0);
-  assert.deepEqual(r.players, players);
-  assert.deepEqual(r.options, m.options);
-  assert.ok(r.state.board.every((c) => c === null));
 });
 
 interface TriState { order: string[]; turn: number }

@@ -46,7 +46,7 @@ async function newSockets(app: ReturnType<typeof createApp>, fn: () => Promise<u
 function guestFor(cfg: { baseUrl: string }, store = createMemoryStore()): GuestSession {
   const g = createGuestSession({
     connector: createRelayConnector(cfg), roomCode: CODE, name: 'Ana',
-    game: { id: ticTacToe.id, version: ticTacToe.version }, store, clock: systemClock, retryDelaysMs: [50, 100],
+    games: { [ticTacToe.id]: ticTacToe.version }, store, clock: systemClock, retryDelaysMs: [50, 100],
   });
   cleanups.push(() => g.close());
   return g;
@@ -68,9 +68,10 @@ test('relay end to end: moves survive guest and host socket drops', async () => 
   let relay!: Awaited<ReturnType<typeof createRelayHost>>;
   const [hostSock] = await newSockets(app, async () => { relay = await createRelayHost(cfg, CODE, 'auto'); });
   const host = createHostSession({
-    game: ticTacToe, roomCode: CODE, hostName: 'Host', transport: relay, store: createMemoryStore(),
+    games: [ticTacToe], roomCode: CODE, hostName: 'Host', transport: relay, store: createMemoryStore(),
     clock: systemClock, connectionMode: 'auto', seed: 1, hostSecret: relay.secret,
   });
+  host.chooseGame(ticTacToe.id);
   cleanups.push(() => host.close());
   const guest = guestFor(cfg);
   let guestSock: WsSocket | undefined;
@@ -98,9 +99,10 @@ test('killed host app restores the match on the same code and the guest gets its
   const store = createMemoryStore();
   const relay1 = await createRelayHost(cfg, CODE, 'auto');
   const host1 = createHostSession({
-    game: ticTacToe, roomCode: CODE, hostName: 'Host', transport: relay1, store,
+    games: [ticTacToe], roomCode: CODE, hostName: 'Host', transport: relay1, store,
     clock: systemClock, connectionMode: 'auto', seed: 1, hostSecret: relay1.secret,
   });
+  host1.chooseGame(ticTacToe.id);
   const guest = guestFor(cfg);
   assert.deepEqual(await guest.connect(), { ok: true, seat: 'p1' });
   host1.start();
@@ -120,7 +122,7 @@ test('killed host app restores the match on the same code and the guest gets its
   const secret = (await loadStoredHost(store, CODE))!.hostSecret!;
   const relay2 = await createRelayHost(cfg, CODE, 'auto', { secret });
   const host2 = (await restoreHostSession({
-    game: ticTacToe, roomCode: CODE, hostName: 'Host', transport: relay2, store,
+    games: [ticTacToe], roomCode: CODE, hostName: 'Host', transport: relay2, store,
     clock: systemClock, connectionMode: 'auto',
   }))!;
   cleanups.push(() => host2.close());

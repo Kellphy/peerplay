@@ -8,13 +8,14 @@ test('restoreHostSession is exported from the package root and resumes a saved m
   const store = createMemoryStore();
   const clock = createFakeClock();
   const cfg = (net: ReturnType<typeof createMemoryNetwork>) => ({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
     store, clock, connectionMode: 'auto' as const,
   });
   const net1 = createMemoryNetwork();
   const host = createHostSession({ ...cfg(net1), seed: 1 });
+  host.chooseGame('tic-tac-toe');
   const guest = await net1.guest().connect('ABC234');
-  guest.send({ t: 'hello', protocol: 1, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  guest.send({ t: 'hello', protocol: 2, games: { 'tic-tac-toe': 1 }, name: 'Ana' });
   await flush();
   host.start();
   host.move('place', { cell: 4 });

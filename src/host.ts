@@ -1,12 +1,12 @@
 import { defaultOptions, validateOptions } from './options.ts';
 import type { OptionValues } from './options.ts';
-import { createMatch, applyMove, applyTimeout, rematch as newRematch, viewFor } from './match.ts';
+import { createMatch, applyMove, applyTimeout, viewFor } from './match.ts';
 import { hostStorageKey } from './persist.ts';
 import type { StoredHost } from './persist.ts';
 import type { MatchState } from './match.ts';
 import { PROTOCOL_VERSION, parseGuestMessage } from './protocol.ts';
 import type {
-  ConnectionMode, HostMessage, LobbyInfo, PlayerSnapshot, SeatInfo,
+  ConnectionMode, GameVersions, HostMessage, LobbyInfo, MatchStatus, PlayerSnapshot, SeatInfo,
 } from './protocol.ts';
 import type { HostTransport, Channel } from './transport.ts';
 import { randomSeed } from './rng.ts';
@@ -14,15 +14,15 @@ import type {
   Clock, GameDefinition, GameEvent, KeyValueStore, PlayerId, Rejection,
 } from './types.ts';
 
-export interface HostConfig<S> {
-  game: GameDefinition<S>;
+export interface HostConfig {
+  /** Games this room can play; ids must be unique. */
+  games: GameDefinition<any>[];
   roomCode: string;
   hostName: string;
   transport: HostTransport;
   store: KeyValueStore;
   clock: Clock;
   connectionMode: ConnectionMode;
-  options?: OptionValues;
   seed?: number;
   makeToken?: () => string;
   /** Saved with the host record so the app can re-open the same relay room after a restart. */
@@ -35,11 +35,17 @@ export interface HostConfig<S> {
 export interface HostSession {
   readonly roomCode: string;
   lobby(): LobbyInfo;
+  /** Picks the room's current game; options default per field. Refused while a match runs. */
+  chooseGame(gameId: string, options?: OptionValues):
+    { ok: true } | { ok: false; reason: StartRefusal; errors?: string[] };
   setOptions(values: OptionValues): { ok: true } | { ok: false; errors: string[] };
-  start(): { ok: true } | { ok: false; reason: 'not_enough_players' | 'invalid_options' | 'already_started' | 'closed' };
+  /** Exactly what `start` would answer for `gameId` (defaults to the current game). */
+  canStart(gameId?: string): { ok: true } | { ok: false; reason: StartRefusal };
+  /** Connected guests whose hello lacks `gameId` at the host's version. */
+  lacking(gameId: string): PlayerId[];
+  start(): { ok: true } | { ok: false; reason: StartRefusal };
   move(name: string, args?: unknown): Rejection | null;
   presence(data: unknown): void;
-  rematch(): void;
   persistNow(): Promise<void>;
   snapshot(): PlayerSnapshot | null;
   matchState(): MatchState<unknown> | null;
@@ -50,8 +56,12 @@ export interface HostSession {
   close(): Promise<void>;
 }
 
+export type StartRefusal = 'closed' | 'match_running' | 'no_game' | 'unknown_game' | 'invalid_options'
+  | 'too_few_players' | 'too_many_players' | 'missing_game';
+
 interface Seat {
   id: PlayerId;
+  games: GameVersions;
   name: string;
   token: string;
   channel: Channel | null;
@@ -67,23 +77,31 @@ const MAX_PENDING = 16;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 5000;
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15_000;
 
-export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost): HostSession {
-  const { game } = cfg;
+export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostSession {
+  const registry = new Map<string, GameDefinition<any>>();
+  for (const g of cfg.games) {
+    if (registry.has(g.id)) throw new Error(`duplicate game id: ${g.id}`);
+    registry.set(g.id, g);
+  }
+  const allGames = (): GameVersions => Object.fromEntries(cfg.games.map((g) => [g.id, g.version]));
   const makeToken = cfg.makeToken ?? (() => crypto.randomUUID());
   const seats: Seat[] = restored
     ? restored.seats.map((s) => ({
       id: s.id, name: s.name, token: s.token ?? makeToken(), channel: null, connected: s.id === HOST_ID,
+      games: s.id === HOST_ID ? allGames() : {},
     }))
-    : [{ id: HOST_ID, name: cfg.hostName, token: makeToken(), channel: null, connected: true }];
+    : [{ id: HOST_ID, name: cfg.hostName, token: makeToken(), channel: null, connected: true, games: allGames() }];
   const heartbeatTimeoutMs = cfg.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
   const bySeatChannel = new Map<Channel, Seat>();
   /** Pre-hello channels in arrival order, with the cancel for their expiry timer. */
   const pending = new Map<Channel, () => void>();
   const offs: Array<() => void> = [];
-  let optionValues: OptionValues = restored?.options ?? cfg.options ?? {};
-  let match: MatchState<S> | null = restored?.started ? (restored.match as MatchState<S>) : null;
+  const restoredGame = restored?.gameId != null ? registry.get(restored.gameId) : undefined;
+  let current: GameDefinition<any> | null =
+    restoredGame && restoredGame.version === restored!.gameVersion ? restoredGame : null;
+  let optionValues: OptionValues = current ? restored!.options : {};
+  let match: MatchState<any> | null = current && restored?.started ? restored.match : null;
   let closed = false;
-  let rematchVotes: PlayerId[] = [];
   const hostSecret = cfg.hostSecret ?? restored?.hostSecret;
 
   let timerRemaining: number | null = restored ? restored.timerRemainingMs : null;
@@ -97,6 +115,10 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
   const presenceCbs = new Set<(from: PlayerId, data: unknown) => void>();
 
   const seatIds = () => seats.map((s) => s.id);
+  const connectedIds = () => seats.filter((s) => s.connected).map((s) => s.id);
+  /** The definition a match was created with (looked up by the match's own game id). */
+  const gameFor = (m: MatchState<any>): GameDefinition<any> => registry.get(m.gameId)!;
+  const running = () => match !== null && match.result === null;
   const seatInfos = (): SeatInfo[] => seats.map((s) => {
     const info: SeatInfo = { id: s.id, name: s.name, connected: s.connected };
     const kind = s.connected ? s.channel?.kind : undefined;
@@ -105,19 +127,22 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
   });
 
   function currentOptions(): OptionValues {
-    if (match) return match.options;
-    const v = validateOptions(game.options, optionValues, seatIds());
-    return v.ok ? v.values : { ...defaultOptions(game.options, seatIds()), ...optionValues };
+    if (running()) return match!.options;
+    if (!current) return {};
+    const v = validateOptions(current.options, optionValues, seatIds());
+    return v.ok ? v.values : { ...defaultOptions(current.options, seatIds()), ...optionValues };
   }
 
   function lobby(): LobbyInfo {
+    const status: MatchStatus = !match ? 'none' : match.result ? 'result' : 'running';
     return {
       roomCode: cfg.roomCode,
-      gameId: game.id,
-      gameVersion: game.version,
-      seats: seatInfos(),
+      gameId: current ? current.id : null,
+      gameVersion: current ? current.version : null,
       options: currentOptions(),
-      started: match !== null,
+      status,
+      matchPlayers: match ? match.players.map((p) => p.id) : [],
+      seats: seatInfos(),
       connectionMode: cfg.connectionMode,
     };
   }
@@ -162,7 +187,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     stopTimer();
     timerRemaining = null;
     if (match && !match.result) {
-      const ms = game.turnTimeoutMs?.(match.state, match.options);
+      const ms = gameFor(match).turnTimeoutMs?.(match.state, match.options);
       if (typeof ms === 'number' && ms > 0) timerRemaining = ms;
     }
     reconcileTimer();
@@ -175,16 +200,15 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     timerDeadline = null;
     timerRemaining = null;
     if (!match || closed) return;
-    let out: ReturnType<typeof applyTimeout<S>> = null;
+    let out: ReturnType<typeof applyTimeout<any>> = null;
     try {
-      out = applyTimeout(game, match, cfg.clock.now());
+      out = applyTimeout(gameFor(match), match, cfg.clock.now());
     } catch (err) {
       guard(() => { throw err; });
     }
     // Game has no timeout move for this state: the timer stays off until the next change.
     if (!out) return;
     match = out.match;
-    rematchVotes = [];
     resetTimer();
     persist();
     broadcastUpdate(out.events);
@@ -196,8 +220,8 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     try {
       const data: StoredHost = {
         v: 1,
-        gameId: game.id,
-        gameVersion: game.version,
+        gameId: current ? current.id : null,
+        gameVersion: current ? current.version : null,
         roomCode: cfg.roomCode,
         connectionMode: cfg.connectionMode,
         options: match ? match.options : optionValues,
@@ -218,33 +242,38 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
 
   function snapshotFor(id: PlayerId): PlayerSnapshot | null {
     if (!match) return null;
-    const v = viewFor(game, match, id);
+    const v = viewFor(gameFor(match), match, id);
     const remaining = timerNow();
     return {
       you: id, seats: seatInfos(), view: v.view, currentPlayers: v.currentPlayers,
       result: v.result, turnSeq: v.turnSeq,
       timer: { remainingMs: remaining, paused: remaining !== null && !timerRunning() },
-      rematchVotes: [...rematchVotes],
+      left: [...match.left],
     };
   }
 
-  function voteRematch(id: PlayerId): void {
-    if (closed || !match || !match.result || rematchVotes.includes(id)) return;
-    rematchVotes.push(id);
-    if (!maybeStartRematch()) broadcastUpdate([]);
+  const inMatch = (id: PlayerId) => match !== null && match.players.some((p) => p.id === id);
+
+  function lacking(gameId: string): PlayerId[] {
+    const g = registry.get(gameId);
+    if (!g) return [];
+    return seats.filter((s) => s.id !== HOST_ID && s.connected && s.games[gameId] !== g.version).map((s) => s.id);
   }
 
-  /** Starts the rematch once every connected seat voted and enough seats are connected. */
-  function maybeStartRematch(): boolean {
-    if (closed || !match || !match.result || rematchVotes.length === 0) return false;
-    const online = seats.filter((s) => s.connected);
-    if (online.length < game.minPlayers || !online.every((s) => rematchVotes.includes(s.id))) return false;
-    match = newRematch(game, match, randomSeed());
-    rematchVotes = [];
-    resetTimer();
-    persist();
-    broadcastUpdate([]);
-    return true;
+  function canStart(gameId?: string): { ok: true } | { ok: false; reason: StartRefusal } {
+    if (closed) return { ok: false, reason: 'closed' };
+    if (running()) return { ok: false, reason: 'match_running' };
+    const id = gameId ?? current?.id;
+    if (id === undefined) return { ok: false, reason: 'no_game' };
+    const g = registry.get(id);
+    if (!g) return { ok: false, reason: 'unknown_game' };
+    const players = connectedIds();
+    if (players.length < g.minPlayers) return { ok: false, reason: 'too_few_players' };
+    if (players.length > g.maxPlayers) return { ok: false, reason: 'too_many_players' };
+    if (lacking(id).length > 0) return { ok: false, reason: 'missing_game' };
+    const values = g === current ? optionValues : {};
+    if (!validateOptions(g.options, values, players).ok) return { ok: false, reason: 'invalid_options' };
+    return { ok: true };
   }
 
   const eventsFor = (events: GameEvent[], id: PlayerId) =>
@@ -274,7 +303,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     if (!match) return;
     for (const s of seats) {
       const ch = s.channel;
-      if (s.id === HOST_ID || !ch || !s.connected) continue;
+      if (s.id === HOST_ID || !ch || !s.connected || !inMatch(s.id)) continue;
       guard(() => send(ch, { t: 'update', snapshot: snapshotFor(s.id)!, events: eventsFor(events, s.id) }));
     }
     guard(() => {
@@ -291,9 +320,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
 
   function handleHello(ch: Channel, m: Extract<ReturnType<typeof parseGuestMessage>, { t: 'hello' }>): void {
     if (m.name.trim() === '') return refuse(ch, 'bad_hello');
-    if (m.protocol !== PROTOCOL_VERSION || m.gameId !== game.id || m.gameVersion !== game.version) {
-      return refuse(ch, 'version_mismatch');
-    }
+    if (m.protocol !== PROTOCOL_VERSION) return refuse(ch, 'version_mismatch');
     if (m.token !== undefined) {
       const owner = seats.find((s) => s.id !== HOST_ID && s.token === m.token);
       if (owner) {
@@ -301,6 +328,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         if (old) bySeatChannel.delete(old);
         owner.channel = ch;
         owner.connected = true;
+        owner.games = { ...m.games };
         unpend(ch);
         bySeatChannel.set(ch, owner);
         watch(owner, ch);
@@ -316,11 +344,12 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         return;
       }
     }
-    if (match) return refuse(ch, 'match_started');
-    if (seats.length >= Math.min(game.maxPlayers, MAX_SEATS)) return refuse(ch, 'room_full');
+    if (seats.length >= MAX_SEATS) return refuse(ch, 'room_full');
     let n = 1;
     while (seats.some((s) => s.id === `p${n}`)) n++;
-    const seat: Seat = { id: `p${n}`, name: m.name.trim().slice(0, 32), token: makeToken(), channel: ch, connected: true };
+    const seat: Seat = {
+      id: `p${n}`, name: m.name.trim().slice(0, 32), token: makeToken(), channel: ch, connected: true, games: { ...m.games },
+    };
     seats.push(seat);
     seats.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
     unpend(ch);
@@ -355,8 +384,6 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
     switch (m.t) {
       case 'hello':
         return;
-      case 'rematch':
-        return voteRematch(seat.id);
       case 'ping':
         return send(ch, { t: 'pong' });
       case 'bye':
@@ -380,16 +407,15 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
 
   function applyFrom(player: PlayerId, name: string, args: unknown, turnSeq: number): Rejection | null {
     if (!match) return { code: 'not_started' };
-    let out: ReturnType<typeof applyMove<S>>;
+    let out: ReturnType<typeof applyMove<any>>;
     try {
-      out = applyMove(game, match, player, { name, args, turnSeq }, cfg.clock.now());
+      out = applyMove(gameFor(match), match, player, { name, args, turnSeq }, cfg.clock.now());
     } catch (err) {
       guard(() => { throw err; });
       return { code: 'invalid_move' };
     }
     if ('rejected' in out) return out.rejected;
     match = out.match;
-    rematchVotes = [];
     resetTimer();
     persist();
     broadcastUpdate(out.events);
@@ -416,7 +442,7 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
       reconcileTimer();
       persist();
       broadcastLobby();
-      if (!maybeStartRematch()) broadcastUpdate([]);
+      broadcastUpdate([]);
     }
   }
 
@@ -450,25 +476,42 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
   return {
     roomCode: cfg.roomCode,
     lobby,
+    chooseGame(gameId, options) {
+      if (closed) return { ok: false, reason: 'closed' };
+      if (running()) return { ok: false, reason: 'match_running' };
+      const g = registry.get(gameId);
+      if (!g) return { ok: false, reason: 'unknown_game' };
+      const v = validateOptions(g.options, options ?? {}, seatIds());
+      if (!v.ok) return { ok: false, reason: 'invalid_options', errors: v.errors };
+      current = g;
+      optionValues = v.values;
+      broadcastLobby();
+      persist();
+      return { ok: true };
+    },
     setOptions(values) {
       if (closed) return { ok: false, errors: ['closed'] };
-      if (match) return { ok: false, errors: ['already_started'] };
-      const v = validateOptions(game.options, values, seatIds());
+      if (running()) return { ok: false, errors: ['match_running'] };
+      if (!current) return { ok: false, errors: ['no_game'] };
+      const v = validateOptions(current.options, values, seatIds());
       if (!v.ok) return v;
       optionValues = v.values;
       broadcastLobby();
       persist();
       return { ok: true };
     },
+    canStart,
+    lacking,
     start() {
-      if (closed) return { ok: false, reason: 'closed' };
-      if (match) return { ok: false, reason: 'already_started' };
-      if (seats.length < game.minPlayers) return { ok: false, reason: 'not_enough_players' };
-      const v = validateOptions(game.options, optionValues, seatIds());
+      const check = canStart();
+      if (!check.ok) return check;
+      const g = current!;
+      const players = seats.filter((s) => s.connected);
+      const v = validateOptions(g.options, optionValues, players.map((s) => s.id));
       if (!v.ok) return { ok: false, reason: 'invalid_options' };
-      match = createMatch(game, {
+      match = createMatch(g, {
         seed: cfg.seed ?? randomSeed(),
-        players: seats.map((s) => ({ id: s.id, name: s.name })),
+        players: players.map((s) => ({ id: s.id, name: s.name })),
         options: v.values,
       });
       resetTimer();
@@ -487,7 +530,6 @@ export function createHostSession<S>(cfg: HostConfig<S>, restored?: StoredHost):
         if (s.id !== HOST_ID && s.channel && s.connected) send(s.channel, { t: 'presence', from: HOST_ID, data });
       }
     },
-    rematch: () => voteRematch(HOST_ID),
     persistNow() {
       persist();
       return writeChain;

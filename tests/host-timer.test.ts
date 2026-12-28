@@ -10,14 +10,15 @@ async function setup() {
   const net = createMemoryNetwork();
   const clock = createFakeClock();
   const host = createHostSession({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
-    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1, options: { timer: 10 },
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
   });
+  host.chooseGame('tic-tac-toe', { timer: 10 });
   async function join(token?: string) {
     const ch: Channel = await net.guest().connect('ABC234');
     const got: any[] = [];
     ch.onMessage((m) => got.push(m));
-    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana', token });
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana', token });
     await flush();
     return { ch, got };
   }
@@ -61,45 +62,15 @@ test('no timer when the option is off', async () => {
   const net = createMemoryNetwork();
   const clock = createFakeClock();
   const host = createHostSession({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
     store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
   });
+  host.chooseGame('tic-tac-toe');
   const ch = await net.guest().connect('ABC234');
-  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana' });
   await flush();
   host.start();
   clock.advance(1_000_000);
   assert.equal(host.snapshot()!.turnSeq, 0);
   assert.equal(host.snapshot()!.timer.remainingMs, null);
-});
-
-test('rematch needs every connected player; votes before the end are ignored', async () => {
-  const { host, guest } = await setup();
-  const hostUpdates: any[] = [];
-  host.on('update', (s) => hostUpdates.push(s));
-  guest.ch.send({ t: 'rematch' });
-  await flush();
-  assert.equal(host.snapshot()!.rematchVotes.length, 0);
-  const cells = [0, 3, 1, 4, 2];
-  for (let i = 0; i < cells.length; i++) {
-    if (i % 2 === 0) host.move('place', { cell: cells[i] });
-    else guest.ch.send({ t: 'move', name: 'place', args: { cell: cells[i] }, turnSeq: i });
-    await flush();
-  }
-  assert.ok(host.snapshot()!.result);
-  guest.ch.send({ t: 'rematch' });
-  await flush();
-  const up = guest.got.at(-1);
-  assert.equal(up.t, 'update');
-  assert.deepEqual(up.snapshot.rematchVotes, ['p1']);
-  assert.ok(up.snapshot.result);
-  host.rematch();
-  await flush();
-  const up2 = guest.got.at(-1);
-  assert.equal(up2.snapshot.turnSeq, 0);
-  assert.equal(up2.snapshot.result, null);
-  assert.deepEqual(up2.snapshot.rematchVotes, []);
-  assert.equal(host.snapshot()!.turnSeq, 0);
-  assert.equal(hostUpdates.at(-1).turnSeq, 0);
-  assert.equal(hostUpdates.at(-1).result, null);
 });

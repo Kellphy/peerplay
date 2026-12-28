@@ -10,17 +10,41 @@ function setup() {
   const net = createMemoryNetwork();
   const clock = createFakeClock();
   const host = createHostSession({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
     store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
   });
+  host.chooseGame('tic-tac-toe');
   const store = createMemoryStore();
   const mk = (roomCode = 'ABC234', connector: GuestConnector = net.guest()) => createGuestSession({
-    connector, roomCode, name: 'Ana', game: { id: 'tic-tac-toe', version: 1 }, store, clock,
+    connector, roomCode, name: 'Ana', games: { 'tic-tac-toe': 1 }, store, clock,
     // scripted hosts stay silent for long stretches; heartbeat is covered in heartbeat.test.ts
     heartbeatTimeoutMs: 1e9, heartbeatIntervalMs: 1e9,
   });
   return { net, clock, host, store, mk };
 }
+
+async function fillRoom(net: ReturnType<typeof createMemoryNetwork>, n: number) {
+  for (let i = 0; i < n; i++) {
+    const ch = await net.guest().connect('ABC234');
+    ch.send({ t: 'hello', protocol: 2, games: {}, name: 'F' + i });
+  }
+  await flush();
+}
+
+test('hello carries the configured games; there is no rematch', async () => {
+  const s = scripted();
+  const a = fakeChannel();
+  s.queue.push(Promise.resolve(a.channel));
+  const g = createGuestSession({
+    connector: s.connector, roomCode: 'ABC234', name: 'Ana', games: { dice: 1, fish: 3 },
+    store: createMemoryStore(), clock: createFakeClock(),
+  });
+  void g.connect();
+  await flush();
+  assert.deepEqual(a.sent[0], { t: 'hello', protocol: 2, games: { dice: 1, fish: 3 }, name: 'Ana' });
+  assert.equal('rematch' in g, false);
+  g.close();
+});
 
 test('connect resolves seat, stores token, reports peered', async () => {
   const { host, store, mk } = setup();
@@ -143,8 +167,9 @@ test('refused resolves with reason and never retries', async () => {
   const a = mk();
   const refusedEvents: string[] = [];
   await a.connect();
+  await fillRoom(net, 4);
   const b = createGuestSession({
-    connector: net.guest(), roomCode: 'ABC234', name: 'Bo', game: { id: 'tic-tac-toe', version: 1 },
+    connector: net.guest(), roomCode: 'ABC234', name: 'Bo', games: { 'tic-tac-toe': 1 },
     store: createMemoryStore(), clock,
   });
   b.on('refused', (r) => refusedEvents.push(r));
@@ -178,7 +203,7 @@ test('stored token reclaims the seat after an app restart', async () => {
   await flush();
   g.close();
   const g2 = createGuestSession({
-    connector: net.guest(), roomCode: 'ABC234', name: 'Ana', game: { id: 'tic-tac-toe', version: 1 }, store, clock,
+    connector: net.guest(), roomCode: 'ABC234', name: 'Ana', games: { 'tic-tac-toe': 1 }, store, clock,
     // scripted hosts stay silent for long stretches; heartbeat is covered in heartbeat.test.ts
     heartbeatTimeoutMs: 1e9, heartbeatIntervalMs: 1e9,
   });
@@ -200,29 +225,9 @@ test('close cancels retry, is idempotent, ignores later calls', async () => {
   const got: unknown[] = [];
   host.on('presence', (...a) => got.push(a));
   g.presence('x');
-  g.rematch();
   await flush();
   assert.deepEqual(got, []);
   assert.deepEqual(await g.connect(), { ok: false, reason: 'closed' });
-});
-
-test('rematch vote reaches the host', async () => {
-  const { host, mk } = setup();
-  const g = mk();
-  await g.connect();
-  host.start();
-  await flush();
-  host.move('place', { cell: 0 });
-  await flush();
-  for (const [p, c] of [['g', 3], ['h', 1], ['g', 4], ['h', 2]] as const) {
-    if (p === 'g') g.move('place', { cell: c }); else host.move('place', { cell: c });
-    await flush();
-  }
-  assert.ok(host.snapshot()!.result);
-  g.rematch();
-  await flush();
-  assert.deepEqual(host.snapshot()!.rematchVotes, ['p1']);
-  assert.deepEqual(g.snapshot()!.rematchVotes, ['p1']);
 });
 
 function deferred<T>() {
@@ -253,7 +258,9 @@ function fakeChannel() {
 
 const welcome = {
   t: 'welcome', seat: 'p1', token: 'tok',
-  lobby: { roomCode: 'ABC234', gameId: 'tic-tac-toe', gameVersion: 1, seats: [], options: {}, started: false, connectionMode: 'auto' },
+  lobby: {
+    roomCode: 'ABC234', gameId: 'tic-tac-toe', gameVersion: 1, seats: [], options: {}, status: 'none', matchPlayers: [], connectionMode: 'auto',
+  },
 };
 
 function scripted() {
@@ -296,15 +303,17 @@ test('reconnect answered with refused fires refused and stops retrying', async (
   const refusals: string[] = [];
   g.on('refused', (r) => refusals.push(r));
   host.close();
-  createHostSession({
-    game: { ...ticTacToe, version: 2 }, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+  const host2 = createHostSession({
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
     store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
   });
+  await fillRoom(net, 5);
+  assert.equal(host2.lobby().seats.length, 6);
   net.drop('mem-1');
   await flush();
   clock.advance(1000);
   await flush();
-  assert.deepEqual(refusals, ['version_mismatch']);
+  assert.deepEqual(refusals, ['room_full']);
   assert.equal(g.connection(), 'disconnected');
   const before = calls;
   clock.advance(60000);
@@ -398,8 +407,9 @@ test('reconnect without welcome times out and schedules the next retry', async (
 test('connect after a refusal resolves closed', async () => {
   const { net, mk } = setup();
   await mk().connect();
+  await fillRoom(net, 4);
   const b = createGuestSession({
-    connector: net.guest(), roomCode: 'ABC234', name: 'Bo', game: { id: 'tic-tac-toe', version: 1 },
+    connector: net.guest(), roomCode: 'ABC234', name: 'Bo', games: { 'tic-tac-toe': 1 },
     store: createMemoryStore(), clock: createFakeClock(),
   });
   assert.equal((await b.connect()).ok, false);

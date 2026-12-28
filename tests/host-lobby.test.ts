@@ -10,14 +10,15 @@ import type { Channel } from '../src/transport.ts';
 function setup() {
   const net = createMemoryNetwork();
   const host = createHostSession({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
     store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1,
   });
+  host.chooseGame('tic-tac-toe');
   async function join(name = 'Ana', gameVersion = 1) {
     const ch: Channel = await net.guest().connect('ABC234');
     const got: any[] = [];
     ch.onMessage((m) => got.push(m));
-    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion, name });
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': gameVersion }, name });
     await flush();
     return { ch, got };
   }
@@ -32,31 +33,162 @@ test('guest joins and gets seat p1', async () => {
   assert.deepEqual(host.lobby().seats.map((s) => [s.id, s.connected]), [['p0', true], ['p1', true]]);
 });
 
-test('full room and version mismatch are refused', async () => {
+test('start rules', async () => {
   const { host, join } = setup();
+  assert.deepEqual(host.start(), { ok: false, reason: 'too_few_players' });
   await join();
-  const c = await join('Cy');
-  assert.deepEqual(c.got[0], { t: 'refused', reason: 'room_full' });
-  const d = await join('Di', 99);
-  assert.deepEqual(d.got[0], { t: 'refused', reason: 'version_mismatch' });
+  assert.deepEqual(host.start(), { ok: true });
+  assert.deepEqual(host.start(), { ok: false, reason: 'match_running' });
+  assert.deepEqual(host.setOptions({}), { ok: false, errors: ['match_running'] });
+});
+
+const simple = (id: string, minPlayers: number, maxPlayers: number): GameDefinition<{ n: number }> => ({
+  id, version: 1, minPlayers, maxPlayers,
+  options: [{ kind: 'number', key: 'rounds', label: 'Rounds', default: 3, min: 1, max: 9, step: 1 }],
+  setup: () => ({ n: 0 }),
+  moves: { bump: (s) => ({ state: { n: s.n + 1 } }) },
+  view: (s) => s,
+  currentPlayers: () => ['p0'],
+  result: () => null,
+});
+
+function room() {
+  const net = createMemoryNetwork();
+  const games = [simple('dice', 2, 2), simple('fish', 2, 6), simple('solo', 1, 1)];
+  const host = createHostSession({
+    games, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1,
+  });
+  async function join(name: string, gs: Record<string, number> = { dice: 1, fish: 1, solo: 1 }, protocol = PROTOCOL_VERSION) {
+    const ch: Channel = await net.guest().connect('ABC234');
+    const got: any[] = [];
+    ch.onMessage((m) => got.push(m));
+    ch.send({ t: 'hello', protocol, games: gs, name });
+    await flush();
+    return { ch, got };
+  }
+  return { net, host, join };
+}
+
+test('new room has no game', () => {
+  const { host } = room();
+  const l = host.lobby();
+  assert.deepEqual(
+    { gameId: l.gameId, gameVersion: l.gameVersion, status: l.status, options: l.options, matchPlayers: l.matchPlayers },
+    { gameId: null, gameVersion: null, status: 'none', options: {}, matchPlayers: [] },
+  );
+});
+
+test('chooseGame sets game and default options and broadcasts', async () => {
+  const { host, join } = room();
+  const a = await join('A');
+  assert.deepEqual(host.chooseGame('fish'), { ok: true });
+  await flush();
+  const l = a.got.at(-1);
+  assert.equal(l.t, 'lobby');
+  assert.equal(l.lobby.gameId, 'fish');
+  assert.equal(l.lobby.gameVersion, 1);
+  assert.deepEqual(host.lobby().options, { rounds: 3 });
+});
+
+test('chooseGame unknown id and invalid options', () => {
+  const { host } = room();
+  assert.deepEqual(host.chooseGame('nope'), { ok: false, reason: 'unknown_game' });
+  const r = host.chooseGame('fish', { rounds: 99 });
+  assert.equal(r.ok, false);
+  assert.equal(!r.ok && r.reason, 'invalid_options');
+  assert.ok(!r.ok && Array.isArray(r.errors) && r.errors.length > 0);
+  assert.equal(host.lobby().gameId, null);
+});
+
+test('start refusals, lacking and canStart agree with start for every reason', async () => {
+  const check = (host: ReturnType<typeof room>['host'], reason: string | null) => {
+    const c = host.canStart();
+    const s = host.start();
+    assert.deepEqual(c, s);
+    assert.deepEqual(s, reason === null ? { ok: true } : { ok: false, reason });
+  };
+  {
+    const { host } = room();
+    check(host, 'no_game');
+    assert.deepEqual(host.canStart('nope'), { ok: false, reason: 'unknown_game' });
+  }
+  {
+    const { host } = room();
+    host.chooseGame('fish');
+    check(host, 'too_few_players');
+  }
+  {
+    const { host, join } = room();
+    await join('A');
+    await join('B');
+    host.chooseGame('dice');
+    check(host, 'too_many_players');
+  }
+  {
+    const { host, join } = room();
+    await join('A', { fish: 1 });
+    host.chooseGame('dice');
+    assert.deepEqual(host.lacking('dice'), ['p1']);
+    assert.deepEqual(host.lacking('fish'), []);
+    check(host, 'missing_game');
+  }
+  {
+    const { host, join } = room();
+    await join('A', { dice: 2 });
+    host.chooseGame('dice');
+    assert.deepEqual(host.lacking('dice'), ['p1']);
+    check(host, 'missing_game');
+  }
+  {
+    const { host } = room();
+    host.chooseGame('solo');
+    check(host, null);
+    assert.deepEqual(host.canStart(), { ok: false, reason: 'match_running' });
+    assert.deepEqual(host.chooseGame('fish'), { ok: false, reason: 'match_running' });
+    assert.deepEqual(host.setOptions({}), { ok: false, errors: ['match_running'] });
+    host.close();
+    check(host, 'closed');
+  }
+});
+
+test('start uses connected seats only', async () => {
+  const { net, host, join } = room();
+  await join('A');
+  const b = await join('B');
+  host.chooseGame('fish');
+  net.drop(b.ch.peerId);
+  await flush();
+  assert.deepEqual(host.start(), { ok: true });
+  assert.deepEqual(host.lobby().matchPlayers, ['p0', 'p1']);
+  assert.equal(host.lobby().status, 'running');
+});
+
+test('hello checks only protocol', async () => {
+  const { host, join } = room();
+  host.chooseGame('dice');
+  const old = await join('Old', { dice: 1 }, 1);
+  assert.deepEqual(old.got[0], { t: 'refused', reason: 'version_mismatch' });
+  const none = await join('None', {});
+  assert.equal(none.got[0].t, 'welcome');
   assert.equal(host.lobby().seats.length, 2);
 });
 
-test('start rules', async () => {
-  const { host, join } = setup();
-  assert.deepEqual(host.start(), { ok: false, reason: 'not_enough_players' });
-  await join();
-  assert.deepEqual(host.start(), { ok: true });
-  assert.deepEqual(host.start(), { ok: false, reason: 'already_started' });
-  assert.deepEqual(host.setOptions({}), { ok: false, errors: ['already_started'] });
+test('room cap is 6 whatever game is chosen', async () => {
+  const { host, join } = room();
+  host.chooseGame('dice');
+  for (let i = 0; i < 5; i++) await join('G' + i);
+  assert.equal(host.lobby().seats.length, 6);
+  const x = await join('late');
+  assert.deepEqual(x.got[0], { t: 'refused', reason: 'room_full' });
 });
 
-test('stranger after start is refused', async () => {
-  const { host, join } = setup();
-  await join();
-  host.start();
-  const s = await join('Zed');
-  assert.deepEqual(s.got[0], { t: 'refused', reason: 'match_started' });
+test('duplicate game ids throw', () => {
+  const net = createMemoryNetwork();
+  assert.throws(() => createHostSession({
+    games: [simple('dice', 2, 2), simple('dice', 2, 2)], roomCode: 'ABC234', hostName: 'Host',
+    transport: net.host('ABC234'), store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto',
+  }));
 });
 
 test('host move updates both sides; stale and duplicate moves rejected', async () => {
@@ -155,14 +287,15 @@ function pickGame(throwOn: number): GameDefinition<{ n: number }> {
 function setupWith(game: GameDefinition<any>, extra: Record<string, unknown> = {}) {
   const net = createMemoryNetwork();
   const host = createHostSession({
-    game, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    games: [game], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
     store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1, ...extra,
   });
+  host.chooseGame(game.id);
   async function join(name = 'G') {
     const ch = await net.guest().connect('ABC234');
     const got: any[] = [];
     ch.onMessage((m) => got.push(m));
-    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: game.id, gameVersion: 1, name });
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { [game.id]: 1 }, name });
     await flush();
     return { ch, got };
   }
@@ -267,13 +400,14 @@ test('seats report the transport their guest is attached through, updated on rec
     close: () => inner.close(),
   };
   const host = createHostSession({
-    game: ticTacToe, roomCode: 'ABC234', hostName: 'Host', transport,
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport,
     store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1,
   });
+  host.chooseGame('tic-tac-toe');
   const ch = await net.guest().connect('ABC234');
   const got: any[] = [];
   ch.onMessage((m) => got.push(m));
-  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana' });
+  ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana' });
   await flush();
   assert.equal(host.lobby().seats[0]!.transport, undefined);
   assert.equal(host.lobby().seats[1]!.transport, 'direct');
@@ -284,7 +418,7 @@ test('seats report the transport their guest is attached through, updated on rec
   assert.equal(host.lobby().seats[1]!.transport, undefined);
   kind = 'relay';
   const ch2 = await net.guest().connect('ABC234');
-  ch2.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name: 'Ana', token: got[0].token });
+  ch2.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name: 'Ana', token: got[0].token });
   await flush();
   assert.equal(host.lobby().seats[1]!.transport, 'relay');
   assert.equal(host.snapshot()!.seats[1]!.transport, 'relay');
@@ -306,14 +440,15 @@ test('a guest reconnecting during a match sends a fresh update to every player',
   };
   const game = { ...ticTacToe, maxPlayers: 3 };
   const host = createHostSession({
-    game, roomCode: 'ABC234', hostName: 'Host', transport,
+    games: [game], roomCode: 'ABC234', hostName: 'Host', transport,
     store: createMemoryStore(), clock: createFakeClock(), connectionMode: 'auto', seed: 1,
   });
+  host.chooseGame('tic-tac-toe');
   const join = async (name: string, token?: string) => {
     const ch = await net.guest().connect('ABC234');
     const got: any[] = [];
     ch.onMessage((m) => got.push(m));
-    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, gameId: 'tic-tac-toe', gameVersion: 1, name, ...(token ? { token } : {}) });
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { 'tic-tac-toe': 1 }, name, ...(token ? { token } : {}) });
     await flush();
     return { ch, got };
   };
