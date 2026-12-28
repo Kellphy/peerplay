@@ -123,11 +123,11 @@ test('failed reconnects back off then repeat the last delay', async () => {
   const { net, clock, host, mk } = setup();
   let calls = 0;
   const inner = net.guest();
-  const g = mk('ABC234', { connect: (r) => { calls++; return inner.connect(r); } });
+  // After the first join the host is away (relay: room known, host offline): every retry fails, none is terminal.
+  const g = mk('ABC234', { connect: (r) => (++calls === 1 ? inner.connect(r) : Promise.reject(new Error('failed'))) });
   await g.connect();
   host.start();
   await flush();
-  host.close();
   net.drop('mem-1');
   await flush();
   assert.equal(calls, 1);
@@ -259,7 +259,7 @@ function fakeChannel() {
 const welcome = {
   t: 'welcome', seat: 'p1', token: 'tok',
   lobby: {
-    roomCode: 'ABC234', gameId: 'tic-tac-toe', gameVersion: 1, seats: [], options: {}, status: 'none', matchPlayers: [], connectionMode: 'auto',
+    roomCode: 'ABC234', gameId: 'tic-tac-toe', gameVersion: 1, seats: [], options: {}, status: 'none', matchId: null, matchPlayers: [], connectionMode: 'auto',
   },
 };
 
@@ -302,6 +302,9 @@ test('reconnect answered with refused fires refused and stops retrying', async (
   await g.connect();
   const refusals: string[] = [];
   g.on('refused', (r) => refusals.push(r));
+  // The old host vanishes without a goodbye (a drop, then the app is gone) and a new one takes the code.
+  net.drop('mem-1');
+  await flush();
   host.close();
   const host2 = createHostSession({
     games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
@@ -309,8 +312,6 @@ test('reconnect answered with refused fires refused and stops retrying', async (
   });
   await fillRoom(net, 5);
   assert.equal(host2.lobby().seats.length, 6);
-  net.drop('mem-1');
-  await flush();
   clock.advance(1000);
   await flush();
   assert.deepEqual(refusals, ['room_full']);
@@ -339,7 +340,7 @@ test('late message and close from a replaced channel are ignored', async () => {
   assert.equal(g.connection(), 'peered');
   const updates: unknown[] = [];
   g.on('update', (x) => updates.push(x));
-  a.emit({ t: 'update', snapshot: { you: 'p1', turnSeq: 9, currentPlayers: [], seats: [] }, events: [] });
+  a.emit({ t: 'update', snapshot: snapshotFixture({ turnSeq: 9 }), events: [] });
   a.fireClose();
   await flush();
   assert.equal(g.snapshot(), null);
@@ -444,9 +445,12 @@ test('a lobby with status none clears the snapshot before the lobby event', asyn
   await flush();
   a.emit(welcome);
   await p;
-  a.emit({ t: 'update', snapshot: { you: 'p1', seats: [], view: {}, currentPlayers: [], result: null, turnSeq: 3, timer: { remainingMs: null, paused: false }, left: [] }, events: [] });
+  const running = { ...welcome.lobby, status: 'running', matchId: 'm1', matchPlayers: ['p0', 'p1'] };
+  a.emit({ t: 'lobby', lobby: running });
+  a.emit({ t: 'update', snapshot: snapshotFixture({ matchId: 'm1', turnSeq: 3 }), events: [] });
   assert.equal(g.snapshot()!.turnSeq, 3);
-  a.emit({ t: 'lobby', lobby: { ...welcome.lobby, status: 'running' } });
+  // Genuine membership of the same match keeps it.
+  a.emit({ t: 'lobby', lobby: { ...running, status: 'result' } });
   assert.ok(g.snapshot());
   const seen: unknown[] = [];
   g.on('lobby', () => seen.push(g.snapshot()));
@@ -455,3 +459,52 @@ test('a lobby with status none clears the snapshot before the lobby event', asyn
   assert.equal(g.snapshot(), null);
   g.close();
 });
+
+test('a lobby of another match, or one without this seat, clears the snapshot before the lobby event', async () => {
+  const s = scripted();
+  const a = fakeChannel();
+  s.queue.push(Promise.resolve(a.channel));
+  const g = createGuestSession({ connector: s.connector, roomCode: 'ABC234', name: 'Ana', games: {}, store: createMemoryStore(), clock: createFakeClock() });
+  const p = g.connect();
+  await flush();
+  a.emit(welcome);
+  await p;
+  const seen: unknown[] = [];
+  g.on('lobby', () => seen.push(g.snapshot()));
+  const running = { ...welcome.lobby, status: 'running', matchId: 'm1', matchPlayers: ['p0', 'p1'] };
+  a.emit({ t: 'update', snapshot: snapshotFixture({ matchId: 'm1' }), events: [] });
+  a.emit({ t: 'lobby', lobby: { ...running, matchId: 'm2' } });
+  assert.equal(g.snapshot(), null);
+  a.emit({ t: 'update', snapshot: snapshotFixture({ matchId: 'm1' }), events: [] });
+  a.emit({ t: 'lobby', lobby: { ...running, matchPlayers: ['p0', 'p2'] } });
+  assert.equal(g.snapshot(), null);
+  assert.deepEqual(seen, [null, null]);
+  g.close();
+});
+
+test('a plain host bye is a resumable drop', async () => {
+  const { clock } = setup();
+  const s = scripted();
+  const a = fakeChannel();
+  const b = fakeChannel();
+  s.queue.push(Promise.resolve(a.channel), Promise.resolve(b.channel));
+  const g = createGuestSession({ connector: s.connector, roomCode: 'ABC234', name: 'Ana', games: {}, store: createMemoryStore(), clock });
+  const p = g.connect();
+  await flush();
+  a.emit(welcome);
+  await p;
+  a.emit({ t: 'bye' });
+  assert.equal(g.connection(), 'disconnected');
+  assert.equal(g.ended(), null);
+  clock.advance(1000);
+  await flush();
+  assert.equal(s.calls(), 2);
+  g.close();
+});
+
+function snapshotFixture(patch: Record<string, unknown> = {}) {
+  return {
+    you: 'p1', matchId: 'm1', seats: [], view: {}, currentPlayers: [], result: null, turnSeq: 0,
+    timer: { remainingMs: null, paused: false }, left: [], ...patch,
+  };
+}

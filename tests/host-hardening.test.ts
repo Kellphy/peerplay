@@ -81,6 +81,9 @@ test('close() resolves after the final write', async () => {
     remove: async () => {},
   };
   const { host } = setup(ticTacToe, store);
+  // The fresh room's own save, then chooseGame's.
+  await flush();
+  release();
   await flush();
   release();
   await flush();
@@ -91,7 +94,7 @@ test('close() resolves after the final write', async () => {
   release();
   await p;
   assert.equal(done, true);
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
   await host.close();
 });
 

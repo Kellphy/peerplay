@@ -184,17 +184,17 @@ test('a raw channel can resume its seat with the token after bye', async () => {
   assert.equal(host.lobby().seats.length, 2);
 });
 
-test('host close sends bye to seated guests before closing their channels', async () => {
+test('host close sends a terminal bye to seated guests before closing their channels', async () => {
   const { net, host } = setup();
   const ch = await hello(net);
   const got: unknown[] = [];
   ch.onMessage((m) => got.push(typeof m === 'string' ? JSON.parse(m) : m));
   await host.close();
   await flush();
-  assert.deepEqual(got.at(-1), { t: 'bye' });
+  assert.deepEqual(got.at(-1), { t: 'bye', reason: 'closed' });
 });
 
-test('guest treats host bye like a channel close and retries', async () => {
+test('host close ends the guest for good: closed, no retries', async () => {
   const net = createMemoryNetwork();
   const clock = createFakeClock();
   const host = createHostSession({
@@ -216,12 +216,52 @@ test('guest treats host bye like a channel close and retries', async () => {
     store: createMemoryStore(), clock, retryDelaysMs: [1000],
   });
   assert.equal((await guest.connect()).ok, true);
+  const ended: string[] = [];
+  const states: string[] = [];
+  guest.on('ended', (r) => ended.push(r));
+  guest.on('connection', (s) => states.push(s));
   await host.close();
   await flush();
   assert.equal(guest.connection(), 'disconnected');
+  assert.deepEqual(states, ['disconnected']);
+  assert.deepEqual(ended, ['closed']);
+  assert.equal(guest.ended(), 'closed');
+  clock.advance(60_000);
+  await flush();
   assert.equal(attempts, 1);
+  assert.deepEqual(await guest.connect(), { ok: false, reason: 'closed' });
+});
+
+test('after a welcome, a relay no_room while reconnecting ends the guest as expired', async () => {
+  const net = createMemoryNetwork();
+  const clock = createFakeClock();
+  const host = createHostSession({
+    games: [ticTacToe], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store: createMemoryStore(), clock, connectionMode: 'auto', seed: 1,
+  });
+  let attempts = 0;
+  const inner = net.guest();
+  const guest = createGuestSession({
+    connector: { connect: (c) => { attempts++; return inner.connect(c); } }, roomCode: 'ABC234', name: 'Ana',
+    games: { 'tic-tac-toe': 1 }, store: createMemoryStore(), clock, retryDelaysMs: [1000],
+  });
+  assert.equal((await guest.connect()).ok, true);
+  const ended: string[] = [];
+  guest.on('ended', (r) => ended.push(r));
+  // An ordinary drop is resumable...
+  net.drop('mem-1');
+  await flush();
+  assert.equal(guest.ended(), null);
+  // ...but the room is gone before the retry (relay expiry: the lookup answers no_room).
+  void host.close();
+  await flush();
   clock.advance(1000);
   await flush();
   assert.equal(attempts, 2);
-  guest.close();
+  assert.deepEqual(ended, ['expired']);
+  assert.equal(guest.ended(), 'expired');
+  assert.equal(guest.connection(), 'disconnected');
+  clock.advance(60_000);
+  await flush();
+  assert.equal(attempts, 2);
 });

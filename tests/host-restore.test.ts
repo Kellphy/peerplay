@@ -55,7 +55,7 @@ test('killed host restores match, seats, tokens and remaining timer', async () =
   assert.equal(b.got[0].seat, 'p1');
   assert.equal(b.got.at(-1).snapshot.turnSeq, 1);
   assert.equal(restored.snapshot()!.timer.paused, false);
-  b.ch.send({ t: 'move', name: 'place', args: { cell: 0 }, turnSeq: 1 });
+  b.ch.send({ t: 'move', matchId: restored.matchState()!.matchId, name: 'place', args: { cell: 0 }, turnSeq: 1 });
   await flush();
   assert.equal(restored.snapshot()!.turnSeq, 2);
 });
@@ -144,7 +144,7 @@ test('a finished match is not saved: restore lands in the room', async () => {
   const seq: Array<[string, number]> = [[starter!, 0], [second, 3], [starter!, 1], [second, 4], [starter!, 2]];
   for (const [who, cell] of seq) {
     if (who === 'p0') host.move('place', { cell });
-    else { a.ch.send({ t: 'move', name: 'place', args: { cell }, turnSeq: host.snapshot()!.turnSeq }); await flush(); }
+    else { a.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'place', args: { cell }, turnSeq: host.snapshot()!.turnSeq }); await flush(); }
   }
   assert.equal(host.lobby().status, 'result');
   await host.persistNow();
@@ -223,6 +223,31 @@ test('a match without left, or more than 6 seats, makes the record ignored', asy
   ]) {
     await store.set(KEY, JSON.stringify(bad));
     assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null);
+  }
+});
+
+test('the reader enforces record invariants', async () => {
+  const store = createMemoryStore();
+  const good = await savedMatch(store);
+  await store.set(KEY, JSON.stringify(good));
+  assert.ok(await restoreHostSession(base(createMemoryNetwork(), store)));
+  const { matchEpoch: _e, ...noEpoch } = good;
+  const { matchId: _m, ...noMatchId } = good.match;
+  for (const bad of [
+    { ...good, roomCode: 'XYZ789' },
+    { ...good, seats: [...good.seats, { ...good.seats[1], token: 'other' }] },
+    { ...good, seats: good.seats.filter((s: any) => s.id !== 'p1') },
+    { ...good, match: { ...good.match, players: [...good.match.players, good.match.players[0]] } },
+    { ...good, match: { ...good.match, left: ['p9'] } },
+    { ...good, match: { ...good.match, rngState: -1 } },
+    { ...good, match: { ...good.match, rngState: 2 ** 32 } },
+    { ...good, match: { ...good.match, rngState: 1.5 } },
+    { ...good, match: noMatchId },
+    noEpoch,
+    { ...good, matchCount: -1 },
+  ]) {
+    await store.set(KEY, JSON.stringify(bad));
+    assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null, JSON.stringify(bad).slice(0, 200));
   }
 });
 
@@ -345,7 +370,7 @@ test('overlapping writes: the last state wins', async () => {
   const a = await connect(net);
   host.start();
   host.move('place', { cell: 4 });
-  a.ch.send({ t: 'move', name: 'place', args: { cell: 0 }, turnSeq: 1 });
+  a.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'place', args: { cell: 0 }, turnSeq: 1 });
   await flush();
   await host.persistNow();
   assert.equal(JSON.parse(store.dump()[KEY]!).match.turnSeq, 2);

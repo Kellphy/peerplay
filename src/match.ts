@@ -5,6 +5,8 @@ import type {
 } from './types.ts';
 
 export interface MatchState<S> {
+  /** Unique per match within a room (the host assigns it); moves name it so a late move cannot reach a newer match. */
+  matchId: string;
   gameId: string;
   gameVersion: number;
   rngState: number;
@@ -18,11 +20,12 @@ export interface MatchState<S> {
 
 export function createMatch<S>(
   game: GameDefinition<S>,
-  init: { seed: number; players: PlayerInfo[]; options: OptionValues },
+  init: { seed: number; players: PlayerInfo[]; options: OptionValues; matchId?: string },
 ): MatchState<S> {
   const rng = createRng(init.seed);
   const state = game.setup({ options: init.options, players: init.players, rng });
   return {
+    matchId: init.matchId ?? '',
     gameId: game.id,
     gameVersion: game.version,
     rngState: rng.state(),

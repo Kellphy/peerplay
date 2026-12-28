@@ -56,7 +56,7 @@ test('late join during a match waits', async () => {
   assert.equal(bo.got[0].seat, 'p2');
   assert.equal(bo.got[0].lobby.status, 'running');
   assert.deepEqual(bo.got[0].lobby.matchPlayers, ['p0', 'p1']);
-  bo.ch.send({ t: 'move', name: 'bump', turnSeq: 0 });
+  bo.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'bump', turnSeq: 0 });
   await flush();
   assert.deepEqual(bo.got.at(-1), { t: 'rejected', code: 'not_seated' });
   host.move('bump');
@@ -65,9 +65,9 @@ test('late join during a match waits', async () => {
 });
 
 test('waiting seat move is not_seated', async () => {
-  const { join } = await running();
+  const { host, join } = await running();
   const bo = await join('Bo');
-  bo.ch.send({ t: 'move', name: 'bump', turnSeq: 0 });
+  bo.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'bump', turnSeq: 0 });
   await flush();
   assert.deepEqual(bo.got.at(-1), { t: 'rejected', code: 'not_seated' });
 });
@@ -231,7 +231,7 @@ test('waiting seat in an advanced running match gets not_seated, not stale', asy
   host.move('bump');
   assert.equal(host.matchState()!.turnSeq, 2);
   const bo = await join('Bo');
-  bo.ch.send({ t: 'move', name: 'bump', turnSeq: 0 });
+  bo.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'bump', turnSeq: 0 });
   await flush();
   assert.deepEqual(bo.got.at(-1), { t: 'rejected', code: 'not_seated' });
 });
@@ -320,7 +320,7 @@ test('a resigned player who disconnects does not pause the timer; an active one 
   const bo = await join('Bo');
   assert.deepEqual(host.start(), { ok: true });
   await flush();
-  bo.ch.send({ t: 'move', name: 'resign', turnSeq: 0 });
+  bo.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'resign', turnSeq: 0 });
   await flush();
   assert.deepEqual(host.matchState()!.left, ['p2']);
   net.drop(bo.ch.peerId);
@@ -355,7 +355,7 @@ test('a resigned offline player of a running match keeps their seat at capacity'
   const bo = await join('Bo');
   assert.deepEqual(host.start(), { ok: true });
   await flush();
-  bo.ch.send({ t: 'move', name: 'resign', turnSeq: 0 });
+  bo.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'resign', turnSeq: 0 });
   await flush();
   net.drop(bo.ch.peerId);
   await flush();

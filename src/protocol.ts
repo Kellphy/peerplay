@@ -24,14 +24,20 @@ export interface LobbyInfo {
   /** Current game's options; `{}` when no game is chosen. */
   options: OptionValues;
   status: MatchStatus;
+  /** Id of the current match (running or result); null when status is 'none'. A new id means a new match. */
+  matchId: string | null;
   /** Players of the current match; `[]` when status is 'none'. Seats not listed are waiting. */
   matchPlayers: PlayerId[];
+  /** The whole room roster (match players and waiting seats). */
   seats: SeatInfo[];
   connectionMode: ConnectionMode;
 }
 export interface TimerInfo { remainingMs: number | null; paused: boolean }
 export interface PlayerSnapshot {
   you: PlayerId;
+  /** The match this snapshot belongs to; moves are sent with it. */
+  matchId: string;
+  /** The match's players only (in match order), with their current connection; not the room roster. */
   seats: SeatInfo[];
   view: unknown;
   currentPlayers: PlayerId[];
@@ -43,23 +49,31 @@ export interface PlayerSnapshot {
 
 export type GuestMessage =
   | { t: 'hello'; protocol: number; games: GameVersions; name: string; token?: string }
-  | { t: 'move'; name: string; args?: unknown; turnSeq: number }
+  | { t: 'move'; matchId: string; name: string; args?: unknown; turnSeq: number }
   | { t: 'presence'; data: unknown }
   | { t: 'ping' }
   | { t: 'bye' };
 
+/**
+ * Why a hello was refused. `game_mismatch`: a returning player of the running match whose hello lacks
+ * that match's game at its version (e.g. an app update removed or changed it).
+ */
+export type RefusalReason = 'version_mismatch' | 'room_full' | 'bad_hello' | 'game_mismatch';
+
 export type HostMessage =
   | { t: 'welcome'; seat: PlayerId; token: string; lobby: LobbyInfo }
-  | { t: 'refused'; reason: 'version_mismatch' | 'room_full' | 'bad_hello' }
+  | { t: 'refused'; reason: RefusalReason }
   | { t: 'lobby'; lobby: LobbyInfo }
   | { t: 'update'; snapshot: PlayerSnapshot; events: GameEvent[] }
   | { t: 'rejected'; code: string }
   | { t: 'presence'; from: PlayerId; data: unknown }
   | { t: 'pong' }
-  | { t: 'bye' };
+  /** `reason: 'closed'`: the host closed the room for good; without a reason the drop is resumable. */
+  | { t: 'bye'; reason?: 'closed' };
 
-const REFUSAL_REASONS = ['version_mismatch', 'room_full', 'bad_hello'];
+const REFUSAL_REASONS = ['version_mismatch', 'room_full', 'bad_hello', 'game_mismatch'];
 const STATUSES = ['none', 'running', 'result'];
+const MODES = ['auto', 'peered', 'hosted'];
 
 function toObject(raw: unknown): Record<string, unknown> | null {
   let text: string;
@@ -86,20 +100,33 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
+const isStrArray = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
+
 function validSeats(v: unknown): v is SeatInfo[] {
   return Array.isArray(v)
-    && v.every((s) => isObj(s) && isStr(s.id) && isStr(s.name) && typeof s.connected === 'boolean');
+    && v.every((s) => isObj(s) && isStr(s.id) && isStr(s.name) && typeof s.connected === 'boolean'
+      && (s.transport === undefined || s.transport === 'direct' || s.transport === 'relay'));
 }
 
 function validLobby(v: unknown): v is LobbyInfo {
   return isObj(v) && isStr(v.roomCode) && validSeats(v.seats)
     && isStr(v.status) && STATUSES.includes(v.status)
-    && (v.gameId === null || isStr(v.gameId)) && Array.isArray(v.matchPlayers);
+    && (v.gameId === null || isStr(v.gameId))
+    && (v.gameVersion === null || Number.isInteger(v.gameVersion))
+    && isObj(v.options)
+    && (v.matchId === null || isStr(v.matchId))
+    && isStrArray(v.matchPlayers)
+    && isStr(v.connectionMode) && MODES.includes(v.connectionMode);
+}
+
+function validTimer(v: unknown): boolean {
+  return isObj(v) && (v.remainingMs === null || isNum(v.remainingMs)) && typeof v.paused === 'boolean';
 }
 
 function validSnapshot(v: unknown): v is PlayerSnapshot {
-  return isObj(v) && isStr(v.you) && isNum(v.turnSeq) && Array.isArray(v.currentPlayers) && validSeats(v.seats)
-    && Array.isArray(v.left);
+  return isObj(v) && isStr(v.you) && isStr(v.matchId) && Number.isInteger(v.turnSeq) && (v.turnSeq as number) >= 0
+    && isStrArray(v.currentPlayers) && validSeats(v.seats) && isStrArray(v.left)
+    && (v.result === null || isObj(v.result)) && validTimer(v.timer);
 }
 
 function validGames(v: unknown): v is GameVersions {
@@ -120,10 +147,10 @@ export function parseGuestMessage(raw: unknown): GuestMessage | null {
         ? { t: 'hello', protocol: m.protocol, games: m.games, name: m.name }
         : { t: 'hello', protocol: m.protocol, games: m.games, name: m.name, token: m.token };
     case 'move':
-      if (!isStr(m.name) || !Number.isInteger(m.turnSeq) || (m.turnSeq as number) < 0) return null;
+      if (!isStr(m.matchId) || !isStr(m.name) || !Number.isInteger(m.turnSeq) || (m.turnSeq as number) < 0) return null;
       return Object.hasOwn(m, 'args')
-        ? { t: 'move', name: m.name, args: m.args, turnSeq: m.turnSeq as number }
-        : { t: 'move', name: m.name, turnSeq: m.turnSeq as number };
+        ? { t: 'move', matchId: m.matchId, name: m.name, args: m.args, turnSeq: m.turnSeq as number }
+        : { t: 'move', matchId: m.matchId, name: m.name, turnSeq: m.turnSeq as number };
     case 'presence':
       return Object.hasOwn(m, 'data') ? { t: 'presence', data: m.data } : null;
     case 'ping':
@@ -144,7 +171,7 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
       return { t: 'welcome', seat: m.seat, token: m.token, lobby: m.lobby };
     case 'refused':
       if (!isStr(m.reason) || !REFUSAL_REASONS.includes(m.reason)) return null;
-      return { t: 'refused', reason: m.reason as Extract<HostMessage, { t: 'refused' }>['reason'] };
+      return { t: 'refused', reason: m.reason as RefusalReason };
     case 'lobby':
       return validLobby(m.lobby) ? { t: 'lobby', lobby: m.lobby } : null;
     case 'update':
@@ -158,7 +185,7 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
     case 'pong':
       return { t: 'pong' };
     case 'bye':
-      return { t: 'bye' };
+      return m.reason === 'closed' ? { t: 'bye', reason: 'closed' } : { t: 'bye' };
     default:
       return null;
   }

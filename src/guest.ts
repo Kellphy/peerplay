@@ -18,7 +18,9 @@ export interface GuestConfig {
 }
 
 export type GuestConnection = 'connecting' | 'peered' | 'hosted' | 'disconnected';
-export type GuestEvent = 'lobby' | 'update' | 'rejected' | 'presence' | 'connection' | 'refused';
+export type GuestEvent = 'lobby' | 'update' | 'rejected' | 'presence' | 'connection' | 'refused' | 'seat' | 'ended';
+/** Why the session ended for good: the host closed the room, or the room no longer exists on the relay. */
+export type GuestEnd = 'closed' | 'expired';
 
 export interface GuestSession {
   connect(): Promise<{ ok: true; seat: PlayerId } | { ok: false; reason: string }>;
@@ -27,6 +29,10 @@ export interface GuestSession {
   lobby(): LobbyInfo | null;
   snapshot(): PlayerSnapshot | null;
   connection(): GuestConnection;
+  /** This guest's seat id, set by every welcome (a reconnect may get a new one); null before the first. */
+  seat(): PlayerId | null;
+  /** Set once the session ended for good (see the 'ended' event); null while it is live or retrying. */
+  ended(): GuestEnd | null;
   on(event: GuestEvent, cb: (...args: any[]) => void): () => void;
   close(): void;
 }
@@ -49,6 +55,8 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
   let channelOffs: Array<() => void> = [];
   let lobbyInfo: LobbyInfo | null = null;
   let snap: PlayerSnapshot | null = null;
+  let seatId: PlayerId | null = null;
+  let endedWith: GuestEnd | null = null;
   let welcomed = false;
   let stopped = false;
   let retryIndex = 0;
@@ -144,25 +152,52 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
     scheduleRetry();
   }
 
+  /** Terminal: no more retries; the app should leave the room. */
+  function end(reason: GuestEnd): void {
+    if (stopped) return;
+    stopped = true;
+    endedWith = reason;
+    unlisten();
+    cancelRetry?.();
+    cancelRetry = null;
+    const ch = channel;
+    detach();
+    ch?.close();
+    setState('disconnected');
+    emit('ended', reason);
+    resolveConnect({ ok: false, reason });
+  }
+
+  /** Drops the snapshot when the room no longer shows this guest playing that match. */
+  function applyLobby(l: LobbyInfo): void {
+    lobbyInfo = l;
+    if (snap && (l.status === 'none' || l.matchId !== snap.matchId || seatId === null || !l.matchPlayers.includes(seatId))) {
+      snap = null;
+    }
+  }
+
   function handle(ch: Channel, raw: unknown): void {
     if (ch !== channel || stopped) return;
     if (welcomed && cancelWatchdog) armWatchdog(ch);
     const m = parseHostMessage(raw);
     if (!m) return;
     switch (m.t) {
-      case 'welcome':
+      case 'welcome': {
         clearWelcomeTimer();
         welcomed = true;
         retryIndex = 0;
-        lobbyInfo = m.lobby;
-        if (m.lobby.status === 'none') snap = null;
+        const seatChanged = seatId !== m.seat;
+        seatId = m.seat;
+        applyLobby(m.lobby);
         // best-effort: a failed write only costs the seat reclaim after an app restart
         void cfg.store.set(tokenKey, m.token).catch(() => {});
         startHeartbeat(ch);
+        if (seatChanged) emit('seat', m.seat);
         setState(ch.kind === 'relay' ? 'hosted' : 'peered');
         emit('lobby', m.lobby);
         resolveConnect({ ok: true, seat: m.seat });
         return;
+      }
       case 'refused':
         stopped = true;
         unlisten();
@@ -173,9 +208,7 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
         resolveConnect({ ok: false, reason: m.reason });
         return;
       case 'lobby':
-        lobbyInfo = m.lobby;
-        // No match in the room: the old match's snapshot no longer applies.
-        if (m.lobby.status === 'none') snap = null;
+        applyLobby(m.lobby);
         emit('lobby', m.lobby);
         return;
       case 'update':
@@ -191,6 +224,7 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
       case 'pong':
         return;
       case 'bye':
+        if (m.reason === 'closed') return end('closed');
         detach();
         ch.close();
         onDropped();
@@ -214,6 +248,8 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
         setState('disconnected');
         return resolveConnect({ ok: false, reason: err instanceof Error ? err.message : String(err) });
       }
+      // The relay says the room does not exist (it expired or was closed): retrying cannot help.
+      if (err instanceof Error && err.message === 'no_room') return end('expired');
       return scheduleRetry();
     }
     if (stopped) return ch.close();
@@ -264,9 +300,10 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
     },
     move(name, args) {
       if (!isUp() || !snap) return;
+      const { matchId, turnSeq } = snap;
       channel!.send(args === undefined
-        ? { t: 'move', name, turnSeq: snap.turnSeq }
-        : { t: 'move', name, args, turnSeq: snap.turnSeq });
+        ? { t: 'move', matchId, name, turnSeq }
+        : { t: 'move', matchId, name, args, turnSeq });
     },
     presence(data) {
       if (isUp()) channel!.send({ t: 'presence', data });
@@ -274,6 +311,8 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
     lobby: () => lobbyInfo,
     snapshot: () => snap,
     connection: () => state,
+    seat: () => seatId,
+    ended: () => endedWith,
     on(event, cb) {
       let set = listeners.get(event);
       if (!set) listeners.set(event, set = new Set());

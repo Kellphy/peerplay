@@ -212,13 +212,13 @@ test('host move updates both sides; stale and duplicate moves rejected', async (
   assert.equal(up.snapshot.you, 'p1');
   assert.equal(host.snapshot()!.turnSeq, 1);
 
-  a.ch.send({ t: 'move', name: 'place', args: { cell: 0 }, turnSeq: 0 });
+  a.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'place', args: { cell: 0 }, turnSeq: 0 });
   await flush();
   assert.deepEqual(a.got.at(-1), { t: 'rejected', code: 'stale' });
   assert.equal(host.matchState()!.turnSeq, 1);
 
-  a.ch.send({ t: 'move', name: 'place', args: { cell: 0 }, turnSeq: 1 });
-  a.ch.send({ t: 'move', name: 'place', args: { cell: 0 }, turnSeq: 1 });
+  a.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'place', args: { cell: 0 }, turnSeq: 1 });
+  a.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'place', args: { cell: 0 }, turnSeq: 1 });
   await flush();
   assert.deepEqual(a.got.at(-1), { t: 'rejected', code: 'stale' });
   assert.equal(host.matchState()!.turnSeq, 2);
@@ -228,7 +228,7 @@ test('move before start is rejected', async () => {
   const { host, join } = setup();
   const a = await join();
   assert.deepEqual(host.move('place', { cell: 0 }), { code: 'not_started' });
-  a.ch.send({ t: 'move', name: 'place', args: { cell: 0 }, turnSeq: 0 });
+  a.ch.send({ t: 'move', matchId: 'none', name: 'place', args: { cell: 0 }, turnSeq: 0 });
   await flush();
   assert.deepEqual(a.got.at(-1), { t: 'rejected', code: 'not_started' });
 });
@@ -314,7 +314,7 @@ test('throwing move handler is rejected as invalid_move, match unchanged', async
   const { host, join } = setupWith(pickGame(13), { onError: (e: unknown) => errors.push(e) });
   const a = await join();
   host.start();
-  a.ch.send({ t: 'move', name: 'bump', args: { v: 13 }, turnSeq: 0 });
+  a.ch.send({ t: 'move', matchId: host.matchState()!.matchId, name: 'bump', args: { v: 13 }, turnSeq: 0 });
   await flush();
   assert.deepEqual(a.got.at(-1), { t: 'rejected', code: 'invalid_move' });
   assert.deepEqual(host.move('bump', { v: 13 }), { code: 'invalid_move' });

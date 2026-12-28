@@ -1,4 +1,4 @@
-import { defaultOptions, validateOptions } from './options.ts';
+import { defaultOptions, isPerPlayer, validateOptions } from './options.ts';
 import type { OptionValues } from './options.ts';
 import { createMatch, applyMove, applyTimeout, viewFor } from './match.ts';
 import { hostStorageKey } from './persist.ts';
@@ -6,7 +6,7 @@ import type { StoredHost } from './persist.ts';
 import type { MatchState } from './match.ts';
 import { PROTOCOL_VERSION, parseGuestMessage } from './protocol.ts';
 import type {
-  ConnectionMode, GameVersions, HostMessage, LobbyInfo, MatchStatus, PlayerSnapshot, SeatInfo,
+  ConnectionMode, GameVersions, HostMessage, LobbyInfo, MatchStatus, PlayerSnapshot, RefusalReason, SeatInfo,
 } from './protocol.ts';
 import type { HostTransport, Channel } from './transport.ts';
 import { randomSeed } from './rng.ts';
@@ -41,10 +41,12 @@ export interface HostSession {
   setOptions(values: OptionValues): { ok: true } | { ok: false; errors: string[] };
   /** Exactly what `start` would answer for `gameId` (defaults to the current game). */
   canStart(gameId?: string): { ok: true } | { ok: false; reason: StartRefusal };
+  /** Exactly what `playAgain` would answer now (same game, the options shown in `lobby().options`). */
+  canPlayAgain(): { ok: true } | { ok: false; reason: StartRefusal | 'no_result' };
   /** Connected guests whose hello lacks `gameId` at the host's version. */
   lacking(gameId: string): PlayerId[];
   start(): { ok: true } | { ok: false; reason: StartRefusal };
-  /** After a result: a fresh match of the same game and options with everyone connected. */
+  /** After a result: a fresh match of the same game and the room's options with everyone connected. */
   playAgain(): { ok: true } | { ok: false; reason: StartRefusal | 'no_result' };
   /** From a result: back to the room. While running: ends the game early (no result is sent). */
   backToRoom(): { ok: true } | { ok: false; reason: 'closed' | 'no_match' };
@@ -117,6 +119,10 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   let optionValues: OptionValues = current ? restored!.options : {};
   let closed = false;
   const hostSecret = cfg.hostSecret ?? restored?.hostSecret;
+  // Match ids are `<room epoch>-<counter>`: unique within this room across restarts (both are saved),
+  // and unlikely to repeat if the same code is later reopened as a fresh room.
+  const matchEpoch = restored?.matchEpoch ?? randomSeed().toString(36);
+  let matchCount = restored?.matchCount ?? 0;
 
   let timerRemaining: number | null = match ? restored!.timerRemainingMs : null;
   let timerDeadline: number | null = null;
@@ -134,18 +140,54 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   const gameFor = (m: MatchState<any>): GameDefinition<any> => registry.get(m.gameId)!;
   const running = () => match !== null && match.result === null;
   const inMatch = (id: PlayerId) => match !== null && match.players.some((p) => p.id === id);
-  const seatInfos = (): SeatInfo[] => seats.map((s) => {
+  const seatInfo = (s: Seat): SeatInfo => {
     const info: SeatInfo = { id: s.id, name: s.name, connected: s.connected };
     const kind = s.connected ? s.channel?.kind : undefined;
     if (kind === 'direct' || kind === 'relay') info.transport = kind;
     return info;
+  };
+  const seatInfos = (): SeatInfo[] => seats.map(seatInfo);
+  /** The match's players with their current connection; a player whose room seat is gone shows offline. */
+  const matchSeatInfos = (m: MatchState<any>): SeatInfo[] => m.players.map((p) => {
+    const s = seats.find((x) => x.id === p.id);
+    return s ? { ...seatInfo(s), name: p.name } : { id: p.id, name: p.name, connected: false };
   });
 
+  /** Drops per-player option values of players not in `ids`, so a reused seat id never inherits them. */
+  function pruneOptions(values: OptionValues, ids: PlayerId[]): OptionValues {
+    if (!current) return values;
+    const out: OptionValues = { ...values };
+    for (const f of current.options) {
+      const v = out[f.key];
+      if (!isPerPlayer(f) || typeof v !== 'object' || v === null) continue;
+      out[f.key] = Object.fromEntries(Object.entries(v).filter(([id]) => ids.includes(id)));
+    }
+    return out;
+  }
+  optionValues = pruneOptions(optionValues, seatIds());
+
+  /** Removes a seat from the room; its per-player option values go with it. */
+  function removeSeat(s: Seat): void {
+    s.watchCancel?.();
+    s.watchCancel = undefined;
+    seats.splice(seats.indexOf(s), 1);
+    optionValues = pruneOptions(optionValues, seatIds());
+  }
+
+  /** The current game's options for the players a start or replay would seat (the connected seats). */
   function currentOptions(): OptionValues {
     if (running()) return match!.options;
     if (!current) return {};
-    const v = validateOptions(current.options, optionValues, seatIds());
-    return v.ok ? v.values : { ...defaultOptions(current.options, seatIds()), ...optionValues };
+    const ids = connectedIds();
+    const v = validateOptions(current.options, optionValues, ids);
+    if (v.ok) return v.values;
+    // Invalid for this roster (e.g. a newcomer without a required per-player value): show it as it would be checked.
+    const out = defaultOptions(current.options, ids);
+    for (const [k, x] of Object.entries(pruneOptions(optionValues, ids))) {
+      const d = out[k];
+      out[k] = typeof x === 'object' && x !== null && typeof d === 'object' && d !== null ? { ...d, ...x } : x;
+    }
+    return out;
   }
 
   function lobby(): LobbyInfo {
@@ -156,6 +198,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       gameVersion: current ? current.version : null,
       options: currentOptions(),
       status,
+      matchId: match ? match.matchId : null,
       matchPlayers: match ? match.players.map((p) => p.id) : [],
       seats: seatInfos(),
       connectionMode: cfg.connectionMode,
@@ -226,10 +269,12 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     if (!out) return;
     const finished = match.result === null && out.match.result !== null;
     match = out.match;
-    resetTimer();
-    persist();
-    broadcastUpdate(out.events);
-    if (finished) broadcastLobby();
+    batch(() => {
+      resetTimer();
+      persist();
+      broadcastUpdate(out.events);
+      if (finished) broadcastLobby();
+    });
   }
 
   function persist(): void {
@@ -241,10 +286,12 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
         roomCode: cfg.roomCode,
         connectionMode: cfg.connectionMode,
         gameId: current ? current.id : null,
-        options: match ? match.options : optionValues,
+        options: optionValues,
         seats: seats.map((s) => ({ id: s.id, name: s.name, token: s.token })),
         match: running() ? match as MatchState<unknown> : null,
         timerRemainingMs: running() ? timerNow() : null,
+        matchEpoch,
+        matchCount,
         ...(hostSecret === undefined ? {} : { hostSecret }),
       };
       json = JSON.stringify(data);
@@ -261,7 +308,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     const v = viewFor(gameFor(match), match, id);
     const remaining = timerNow();
     return {
-      you: id, seats: seatInfos(), view: v.view, currentPlayers: v.currentPlayers,
+      you: id, matchId: match.matchId, seats: matchSeatInfos(match), view: v.view, currentPlayers: v.currentPlayers,
       result: v.result, turnSeq: v.turnSeq,
       timer: { remainingMs: remaining, paused: remaining !== null && !timerRunning() },
       left: [...match.left],
@@ -289,9 +336,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     for (let i = seats.length - 1; i >= 0; i--) {
       const s = seats[i]!;
       if (s.id === HOST_ID || s.connected) continue;
-      s.watchCancel?.();
-      s.watchCancel = undefined;
-      seats.splice(i, 1);
+      removeSeat(s);
     }
   }
 
@@ -299,6 +344,13 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     const id = gameId ?? current?.id;
     const g = id === undefined ? undefined : registry.get(id);
     return eligible(id, g && g === current ? optionValues : {});
+  }
+
+  function canPlayAgain(): { ok: true } | { ok: false; reason: StartRefusal | 'no_result' } {
+    if (closed) return { ok: false, reason: 'closed' };
+    if (!match?.result) return { ok: false, reason: 'no_result' };
+    // The room's options are the finished match's options (minus players who left the room), as the lobby shows them.
+    return eligible(match.gameId, optionValues);
   }
 
   /** Shared by start and playAgain: `values` are the options that match would be created with. */
@@ -320,15 +372,21 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     const players = seats.filter((s) => s.connected);
     const v = validateOptions(g.options, values, players.map((s) => s.id));
     if (!v.ok) return { ok: false, reason: 'invalid_options' };
+    matchCount++;
+    current = g;
+    optionValues = v.values;
     match = createMatch(g, {
       seed: cfg.seed ?? randomSeed(),
       players: players.map((s) => ({ id: s.id, name: s.name })),
       options: v.values,
+      matchId: `${matchEpoch}-${matchCount}`,
     });
-    resetTimer();
-    persist();
-    broadcastLobby();
-    broadcastUpdate([]);
+    batch(() => {
+      resetTimer();
+      persist();
+      broadcastLobby();
+      broadcastUpdate([]);
+    });
     return { ok: true };
   }
 
@@ -347,12 +405,39 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     guard(() => ch.send(msg));
   }
 
+  // Local listeners run from a queue: guests get every message as soon as the state changes, and a listener
+  // that changes the room (e.g. backToRoom from an update) only runs after the whole transition was published.
+  const notifications: Array<() => void> = [];
+  let batchDepth = 0;
+  let draining = false;
+
+  function drain(): void {
+    if (draining || batchDepth > 0) return;
+    draining = true;
+    try {
+      while (notifications.length > 0) guard(notifications.shift()!);
+    } finally {
+      draining = false;
+    }
+  }
+
+  function batch(fn: () => void): void {
+    batchDepth++;
+    try {
+      fn();
+    } finally {
+      batchDepth--;
+      drain();
+    }
+  }
+
   function broadcastLobby(): void {
     guard(() => {
       const l = lobby();
       for (const s of seats) if (s.channel && s.connected) send(s.channel, { t: 'lobby', lobby: l });
-      for (const cb of [...lobbyCbs]) guard(() => cb(l));
+      notifications.push(() => { for (const cb of [...lobbyCbs]) guard(() => cb(l)); });
     });
+    drain();
   }
 
   function broadcastUpdate(events: GameEvent[]): void {
@@ -365,11 +450,12 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     guard(() => {
       const snap = snapshotFor(HOST_ID)!;
       const own = eventsFor(events, HOST_ID);
-      for (const cb of [...updateCbs]) guard(() => cb(snap, own));
+      notifications.push(() => { for (const cb of [...updateCbs]) guard(() => cb(snap, own)); });
     });
+    drain();
   }
 
-  function refuse(ch: Channel, reason: Extract<HostMessage, { t: 'refused' }>['reason']): void {
+  function refuse(ch: Channel, reason: RefusalReason): void {
     send(ch, { t: 'refused', reason });
     ch.close();
   }
@@ -380,6 +466,10 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     if (m.token !== undefined) {
       const owner = seats.find((s) => s.id !== HOST_ID && s.token === m.token);
       if (owner) {
+        // A returning player of the running match needs its game: refuse rather than seat a player who cannot play.
+        if (running() && inMatch(owner.id) && m.games[match!.gameId] !== match!.gameVersion) {
+          return refuse(ch, 'game_mismatch');
+        }
         const old = owner.channel;
         if (old) bySeatChannel.delete(old);
         owner.channel = ch;
@@ -390,23 +480,24 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
         watch(owner, ch);
         old?.close();
         guard(() => send(ch, { t: 'welcome', seat: owner.id, token: owner.token, lobby: lobby() }));
-        reconcileTimer();
-        broadcastLobby();
-        if (match) {
-          // Everyone's snapshot lists this seat's connected/transport, so update all players.
-          broadcastUpdate([]);
-          persist();
-        }
+        batch(() => {
+          reconcileTimer();
+          broadcastLobby();
+          if (match) {
+            // Every player's snapshot lists this seat's connected/transport, so update all players.
+            broadcastUpdate([]);
+            persist();
+          }
+        });
         return;
       }
     }
     if (seats.length >= MAX_SEATS) {
       // An offline seat that is not a member of a running match (resigned members included) never blocks a join:
-      // evict the lowest-numbered such seat (the longest-held one). Its token stops working.
+      // evict the lowest-numbered such seat. Its token stops working.
       const spare = seats.find((s) => s.id !== HOST_ID && !s.connected && !(running() && inMatch(s.id)));
       if (!spare) return refuse(ch, 'room_full');
-      spare.watchCancel?.();
-      seats.splice(seats.indexOf(spare), 1);
+      removeSeat(spare);
     }
     let n = 1;
     // Ids still named by the match (e.g. an evicted player of a finished match) are not reused.
@@ -462,15 +553,17 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
         for (const cb of [...presenceCbs]) guard(() => cb(seat.id, m.data));
         return;
       case 'move': {
-        const rejected = applyFrom(seat.id, m.name, m.args, m.turnSeq);
+        const rejected = applyFrom(seat.id, m.matchId, m.name, m.args, m.turnSeq);
         if (rejected) send(ch, { t: 'rejected', code: rejected.code });
         return;
       }
     }
   }
 
-  function applyFrom(player: PlayerId, name: string, args: unknown, turnSeq: number): Rejection | null {
+  function applyFrom(player: PlayerId, matchId: string, name: string, args: unknown, turnSeq: number): Rejection | null {
     if (!match) return { code: 'not_started' };
+    // A late move from an earlier match (its turnSeq may well match again) never reaches this one.
+    if (matchId !== match.matchId) return { code: 'wrong_match' };
     if (!inMatch(player)) return { code: 'not_seated' };
     let out: ReturnType<typeof applyMove<any>>;
     try {
@@ -482,10 +575,12 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     if ('rejected' in out) return out.rejected;
     const finished = match.result === null && out.match.result !== null;
     match = out.match;
-    resetTimer();
-    persist();
-    broadcastUpdate(out.events);
-    if (finished) broadcastLobby();
+    batch(() => {
+      resetTimer();
+      persist();
+      broadcastUpdate(out.events);
+      if (finished) broadcastLobby();
+    });
     return null;
   }
 
@@ -499,18 +594,20 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       seat.watchCancel = undefined;
     }
     if (closed) return;
-    if (!inMatch(seat.id)) {
-      seats.splice(seats.indexOf(seat), 1);
-      broadcastLobby();
-      persist();
-    } else {
-      seat.connected = false;
-      seat.channel = null;
-      reconcileTimer();
-      persist();
-      broadcastLobby();
-      broadcastUpdate([]);
-    }
+    batch(() => {
+      if (!inMatch(seat.id)) {
+        removeSeat(seat);
+        broadcastLobby();
+        persist();
+      } else {
+        seat.connected = false;
+        seat.channel = null;
+        reconcileTimer();
+        persist();
+        broadcastLobby();
+        broadcastUpdate([]);
+      }
+    });
   }
 
   function unpend(ch: Channel): void {
@@ -533,6 +630,8 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   }));
 
   reconcileTimer();
+  // A fresh room is saved at once, so it can be restored even if nothing else happens before the app is killed.
+  if (!restored) persist();
 
   function on(event: string, cb: (...a: never[]) => void): () => void {
     const set = (event === 'lobby' ? lobbyCbs : event === 'update' ? updateCbs : presenceCbs) as Set<unknown>;
@@ -570,6 +669,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       return { ok: true };
     },
     canStart,
+    canPlayAgain,
     lacking,
     start() {
       const check = canStart();
@@ -577,13 +677,9 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       return startWith(current!, optionValues);
     },
     playAgain() {
-      if (closed) return { ok: false, reason: 'closed' };
-      if (!match?.result) return { ok: false, reason: 'no_result' };
-      const g = gameFor(match);
-      const values = match.options;
-      const check = eligible(g.id, values);
+      const check = canPlayAgain();
       if (!check.ok) return check;
-      return startWith(g, values);
+      return startWith(gameFor(match!), optionValues);
     },
     backToRoom() {
       if (closed) return { ok: false, reason: 'closed' };
@@ -596,7 +692,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     move(name, args) {
       if (closed) return { code: 'closed' };
       if (!match) return { code: 'not_started' };
-      return applyFrom(HOST_ID, name, args, match.turnSeq);
+      return applyFrom(HOST_ID, match.matchId, name, args, match.turnSeq);
     },
     presence(data) {
       for (const s of seats) {
@@ -621,9 +717,9 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
         s.watchCancel?.();
         s.watchCancel = undefined;
       }
-      // Tells guests the host left, so they need not wait for the heartbeat timeout.
+      // Tells guests the room is gone for good, so they stop reconnecting.
       for (const ch of bySeatChannel.keys()) {
-        try { ch.send({ t: 'bye' }); } catch { /* best-effort */ }
+        try { ch.send({ t: 'bye', reason: 'closed' }); } catch { /* best-effort */ }
       }
       for (const ch of [...pending.keys(), ...bySeatChannel.keys()]) ch.close();
       cfg.transport.close();
