@@ -434,3 +434,24 @@ test('a late welcome on a channel that already timed out is ignored', async () =
   assert.equal(g.connection(), 'disconnected');
   assert.equal(store.dump()['peerplay:guest:ABC234'], undefined);
 });
+
+test('a lobby with status none clears the snapshot before the lobby event', async () => {
+  const s = scripted();
+  const a = fakeChannel();
+  s.queue.push(Promise.resolve(a.channel));
+  const g = createGuestSession({ connector: s.connector, roomCode: 'ABC234', name: 'Ana', games: {}, store: createMemoryStore(), clock: createFakeClock() });
+  const p = g.connect();
+  await flush();
+  a.emit(welcome);
+  await p;
+  a.emit({ t: 'update', snapshot: { you: 'p1', seats: [], view: {}, currentPlayers: [], result: null, turnSeq: 3, timer: { remainingMs: null, paused: false }, left: [] }, events: [] });
+  assert.equal(g.snapshot()!.turnSeq, 3);
+  a.emit({ t: 'lobby', lobby: { ...welcome.lobby, status: 'running' } });
+  assert.ok(g.snapshot());
+  const seen: unknown[] = [];
+  g.on('lobby', () => seen.push(g.snapshot()));
+  a.emit({ t: 'lobby', lobby: welcome.lobby });
+  assert.deepEqual(seen, [null]);
+  assert.equal(g.snapshot(), null);
+  g.close();
+});

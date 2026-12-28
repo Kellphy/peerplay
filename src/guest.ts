@@ -155,6 +155,7 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
         welcomed = true;
         retryIndex = 0;
         lobbyInfo = m.lobby;
+        if (m.lobby.status === 'none') snap = null;
         // best-effort: a failed write only costs the seat reclaim after an app restart
         void cfg.store.set(tokenKey, m.token).catch(() => {});
         startHeartbeat(ch);
@@ -173,6 +174,8 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
         return;
       case 'lobby':
         lobbyInfo = m.lobby;
+        // No match in the room: the old match's snapshot no longer applies.
+        if (m.lobby.status === 'none') snap = null;
         emit('lobby', m.lobby);
         return;
       case 'update':
