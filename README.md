@@ -10,7 +10,7 @@ A game is a pure TypeScript module. One phone hosts: it owns the authoritative m
 
 - A room is not bound to one game. The host picks a game and options, starts, plays again or goes back to the room, all under one room code.
 - Up to 6 seats per room (a game may need fewer to start). The host is always `p0`; guests get `p1`, `p2`, … in join order.
-- A disconnect never ends a match and never awards a win. The turn timer pauses while a match player is away (unless they resigned and left), and players can rejoin their seat.
+- A disconnect never ends a match and never awards a win. The turn timer pauses while a match player is away (unless they resigned and left), and match players can rejoin their seat.
 - If the host app is closed mid-match, the room, the running match, seats and remaining timer time come back when it is reopened.
 - No test framework or build step: Node 24 runs the TypeScript directly.
 
@@ -102,7 +102,7 @@ const host = await restoreHostSession({ games, roomCode: savedCode, hostName, tr
 // null: nothing valid was saved; close `transport` and start a new room instead.
 ```
 
-With `roomCode`, `openHost` never picks another code: `room_taken` (someone else holds it) and `bad_code` are errors. Guests keep retrying the old code and reclaim their seats with their tokens. The service keeps a room reserved for its host for 3 minutes (`HOST_GRACE_MS`); after that the code is free again and the saved secret still re-opens it unless someone else took it.
+With `roomCode`, `openHost` never picks another code: `room_taken` (someone else holds it) and `bad_code` are errors. Guests keep retrying the old code; those whose seats were restored reclaim them with their tokens. The service keeps a room reserved for its host for 3 minutes (`HOST_GRACE_MS`); after that the code is free again and the saved secret still re-opens it unless someone else took it.
 
 The [architecture guide](docs/architecture.md) explains how the pieces fit.
 

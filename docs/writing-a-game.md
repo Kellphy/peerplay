@@ -79,7 +79,7 @@ When the timer runs out, `onTimeout` runs like a move made by the current player
 
 `resign` is a built-in move every player may send. By default it ends the match at once: the other players win with reason `'resign'`.
 
-A game for 3+ players can let one player drop out instead with `onResign(state, ctx)`. It runs like a move by `ctx.player` (the resigner) and returns a `MoveOutcome`. The engine then adds the resigner to `left` (in `MatchState` and snapshots); a left player cannot move or resign again (`left`). Your `currentPlayers` must skip left players, and your `result` decides when the match ends (for example when one player remains).
+A game for 3+ players can let one player drop out instead with `onResign(state, ctx)`. It runs like a move by `ctx.player` (the resigner) and returns a `MoveOutcome`; it may return `rejected`. When it accepts, the engine adds the resigner to `left` (in `MatchState` and snapshots); a left player cannot move or resign again (`left`). Your `currentPlayers` must skip left players, and your `result` decides when the match ends (for example when one player remains).
 
 ## 7. Running it
 
