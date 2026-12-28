@@ -15,9 +15,6 @@ export interface StoredHost {
   seats: { id: PlayerId; name: string; token: string | null }[];
   match: MatchState<unknown> | null;
   timerRemainingMs: number | null;
-  /** Room part of every match id, and how many matches the room has created: match ids stay unique across restarts. */
-  matchEpoch: string;
-  matchCount: number;
   /** Relay room secret, so the app can re-open the same room code. */
   hostSecret?: string;
 }
@@ -25,7 +22,7 @@ export interface StoredHost {
 export const hostStorageKey = (roomCode: string): string => `peerplay:host:${roomCode}`;
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
-const isCount = (x: unknown): x is number => Number.isInteger(x) && (x as number) >= 0;
+const isCount = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0;
 
 function validSeat(s: unknown): boolean {
   if (!isObject(s)) return false;
@@ -63,7 +60,6 @@ function parseStored(text: string | null, roomCode: string): StoredHost | null {
     if (!ids.includes('p0') || new Set(ids).size !== ids.length) return null;
     if (v.match !== null && !validMatch(v.match, ids)) return null;
     if (v.timerRemainingMs !== null && typeof v.timerRemainingMs !== 'number') return null;
-    if (typeof v.matchEpoch !== 'string' || !isCount(v.matchCount)) return null;
     if (v.hostSecret !== undefined && typeof v.hostSecret !== 'string') return null;
     return v;
   } catch {

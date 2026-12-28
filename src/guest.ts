@@ -192,7 +192,11 @@ export function createGuestSession(cfg: GuestConfig): GuestSession {
         // best-effort: a failed write only costs the seat reclaim after an app restart
         void cfg.store.set(tokenKey, m.token).catch(() => {});
         startHeartbeat(ch);
-        if (seatChanged) emit('seat', m.seat);
+        if (seatChanged) {
+          emit('seat', m.seat);
+          // A seat listener may have closed the session or replaced the channel.
+          if (stopped || ch !== channel) return;
+        }
         setState(ch.kind === 'relay' ? 'hosted' : 'peered');
         emit('lobby', m.lobby);
         resolveConnect({ ok: true, seat: m.seat });

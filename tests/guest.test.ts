@@ -508,3 +508,20 @@ function snapshotFixture(patch: Record<string, unknown> = {}) {
     timer: { remainingMs: null, paused: false }, left: [], ...patch,
   };
 }
+
+test('a seat listener that closes the session stops the rest of the welcome', async () => {
+  const s = scripted();
+  const a = fakeChannel();
+  s.queue.push(Promise.resolve(a.channel));
+  const g = createGuestSession({ connector: s.connector, roomCode: 'ABC234', name: 'Ana', games: {}, store: createMemoryStore(), clock: createFakeClock() });
+  const seen: string[] = [];
+  g.on('seat', () => { seen.push('seat'); g.close(); });
+  g.on('connection', (c) => seen.push(`connection:${c}`));
+  g.on('lobby', () => seen.push('lobby'));
+  const p = g.connect();
+  await flush();
+  a.emit(welcome);
+  assert.deepEqual(await p, { ok: false, reason: 'closed' });
+  assert.deepEqual(seen, ['seat', 'connection:disconnected']);
+  assert.equal(g.connection(), 'disconnected');
+});

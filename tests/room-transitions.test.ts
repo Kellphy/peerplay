@@ -92,22 +92,29 @@ test('C1: a delayed resign from a finished match cannot reach its replay (playAg
   assert.equal(upd.snapshot.matchId, host.matchState()!.matchId);
 });
 
-test('C1: match ids survive a restore and stay unique afterwards', async () => {
+test('C1: match ids are fresh random ids; restoring an older record never reissues one', async () => {
   const store = createMemoryStore();
   const a = room(store);
   await a.join('Ana');
   a.host.start();
   const first = a.host.matchState()!.matchId;
+  assert.match(first, /^[0-9a-f]{32}$/);
+  await a.host.persistNow();
+  const older = (await store.get(hostStorageKey('ABC234')))!;
   a.host.backToRoom();
   a.host.start();
   const second = a.host.matchState()!.matchId;
+  assert.notEqual(second, first);
   await a.host.close();
+  // Killed before the newest save landed: the store still holds the record from the first match.
+  await store.set(hostStorageKey('ABC234'), older);
+  assert.equal(JSON.parse(older).matchEpoch, undefined);
   const net2 = createMemoryNetwork();
   const restored = (await restoreHostSession({
     games: [free], roomCode: 'ABC234', hostName: 'Host', transport: net2.host('ABC234'),
     store, clock: createFakeClock(), connectionMode: 'auto',
   }))!;
-  assert.equal(restored.matchState()!.matchId, second);
+  assert.equal(restored.matchState()!.matchId, first);
   restored.backToRoom();
   const ch = await net2.guest().connect('ABC234');
   ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: { free: 1 }, name: 'Bo' });
@@ -115,6 +122,28 @@ test('C1: match ids survive a restore and stay unique afterwards', async () => {
   assert.deepEqual(restored.start(), { ok: true });
   const third = restored.matchState()!.matchId;
   assert.equal(new Set([first, second, third]).size, 3);
+});
+
+test('I5: options given after a result are checked against the seats that remain (setOptions and chooseGame)', async () => {
+  for (const call of ['setOptions', 'chooseGame'] as const) {
+    for (const passed of [{ p0: 5, p1: 6 }, { p0: 1, p1: 2, p2: 3 }] as Record<string, number>[]) {
+      const { net, host, join } = room();
+      await join('Ana');
+      const cy = await join('Cy');
+      host.chooseGame('free', { mode: 'bids', bid: { p0: 1, p1: 2, p2: 3 } });
+      host.start();
+      host.move('end');
+      await flush();
+      net.drop(cy.ch.peerId);
+      await flush();
+      const v = { mode: 'bids', bid: passed };
+      // Connected-only bids are enough, and a departed player's bid passed back in is dropped with its seat.
+      assert.deepEqual(call === 'setOptions' ? host.setOptions(v) : host.chooseGame('free', v), { ok: true }, call);
+      assert.deepEqual(host.lobby().seats.map((s) => s.id), ['p0', 'p1']);
+      await join('Di');
+      assert.deepEqual(host.lobby().options, { mode: 'bids', bid: { p0: passed.p0, p1: passed.p1, p2: null } }, call);
+    }
+  }
 });
 
 test('I1: a reconnect spanning two matches gets a new seat, drops the old snapshot first, cannot move while waiting', async () => {

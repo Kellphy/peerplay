@@ -83,6 +83,12 @@ const MAX_PENDING = 16;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 5000;
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15_000;
 
+/** A fresh 128-bit random id (hex): independent of saved state, so a restore from an older record cannot reissue one. */
+function newMatchId(): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostSession {
   const registry = new Map<string, GameDefinition<any>>();
   for (const g of cfg.games) {
@@ -119,10 +125,6 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   let optionValues: OptionValues = current ? restored!.options : {};
   let closed = false;
   const hostSecret = cfg.hostSecret ?? restored?.hostSecret;
-  // Match ids are `<room epoch>-<counter>`: unique within this room across restarts (both are saved),
-  // and unlikely to repeat if the same code is later reopened as a fresh room.
-  const matchEpoch = restored?.matchEpoch ?? randomSeed().toString(36);
-  let matchCount = restored?.matchCount ?? 0;
 
   let timerRemaining: number | null = match ? restored!.timerRemainingMs : null;
   let timerDeadline: number | null = null;
@@ -290,8 +292,6 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
         seats: seats.map((s) => ({ id: s.id, name: s.name, token: s.token })),
         match: running() ? match as MatchState<unknown> : null,
         timerRemainingMs: running() ? timerNow() : null,
-        matchEpoch,
-        matchCount,
         ...(hostSecret === undefined ? {} : { hostSecret }),
       };
       json = JSON.stringify(data);
@@ -372,14 +372,13 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     const players = seats.filter((s) => s.connected);
     const v = validateOptions(g.options, values, players.map((s) => s.id));
     if (!v.ok) return { ok: false, reason: 'invalid_options' };
-    matchCount++;
     current = g;
     optionValues = v.values;
     match = createMatch(g, {
       seed: cfg.seed ?? randomSeed(),
       players: players.map((s) => ({ id: s.id, name: s.name })),
       options: v.values,
-      matchId: `${matchEpoch}-${matchCount}`,
+      matchId: newMatchId(),
     });
     batch(() => {
       resetTimer();
@@ -647,9 +646,10 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       if (running()) return { ok: false, reason: 'match_running' };
       const g = registry.get(gameId);
       if (!g) return { ok: false, reason: 'unknown_game' };
+      // A finished match is cleared first (its offline seats go), so values are checked against the remaining seats.
+      clearFinished();
       const v = validateOptions(g.options, options ?? {}, seatIds());
       if (!v.ok) return { ok: false, reason: 'invalid_options', errors: v.errors };
-      clearFinished();
       current = g;
       optionValues = v.values;
       broadcastLobby();
@@ -660,9 +660,9 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       if (closed) return { ok: false, errors: ['closed'] };
       if (running()) return { ok: false, errors: ['match_running'] };
       if (!current) return { ok: false, errors: ['no_game'] };
+      clearFinished();
       const v = validateOptions(current.options, values, seatIds());
       if (!v.ok) return v;
-      clearFinished();
       optionValues = v.values;
       broadcastLobby();
       persist();

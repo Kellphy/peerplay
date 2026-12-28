@@ -154,7 +154,8 @@ test('v2 fields of host messages are validated', () => {
     { matchId: undefined }, { matchId: 1 },
     { left: [1] }, { left: 'p1' }, { currentPlayers: [null] },
     { turnSeq: -1 }, { turnSeq: 0.5 },
-    { result: 'win' }, { result: undefined },
+    { result: 'win' }, { result: undefined }, { result: {} }, { result: { winners: 42, reason: 'x' } },
+    { result: { winners: [1], reason: 'x' } }, { result: { winners: ['p0'] } }, { result: { winners: ['p0'], reason: 3 } },
     { timer: null }, { timer: { remainingMs: 'x', paused: false } }, { timer: { remainingMs: null } },
   ];
   for (const patch of badSnaps) {
@@ -172,4 +173,8 @@ test('game_mismatch refusal and the terminal bye parse', () => {
   assert.deepEqual(parseHostMessage({ t: 'refused', reason: 'game_mismatch' }), { t: 'refused', reason: 'game_mismatch' });
   assert.deepEqual(parseHostMessage({ t: 'bye', reason: 'closed' }), { t: 'bye', reason: 'closed' });
   assert.deepEqual(parseHostMessage({ t: 'bye', reason: 'other' }), { t: 'bye' });
+});
+test('a well-formed result passes', () => {
+  const snapshot = { you: 'p1', matchId: 'm', seats: [], view: {}, currentPlayers: [], result: { winners: ['p0'], reason: 'end' }, turnSeq: 0, timer: { remainingMs: null, paused: false }, left: [] };
+  assert.equal(parseHostMessage({ t: 'update', snapshot, events: [] })?.t, 'update');
 });

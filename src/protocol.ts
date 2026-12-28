@@ -126,7 +126,7 @@ function validTimer(v: unknown): boolean {
 function validSnapshot(v: unknown): v is PlayerSnapshot {
   return isObj(v) && isStr(v.you) && isStr(v.matchId) && Number.isInteger(v.turnSeq) && (v.turnSeq as number) >= 0
     && isStrArray(v.currentPlayers) && validSeats(v.seats) && isStrArray(v.left)
-    && (v.result === null || isObj(v.result)) && validTimer(v.timer);
+    && (v.result === null || (isObj(v.result) && isStrArray(v.result.winners) && isStr(v.result.reason))) && validTimer(v.timer);
 }
 
 function validGames(v: unknown): v is GameVersions {

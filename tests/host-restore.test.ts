@@ -231,7 +231,6 @@ test('the reader enforces record invariants', async () => {
   const good = await savedMatch(store);
   await store.set(KEY, JSON.stringify(good));
   assert.ok(await restoreHostSession(base(createMemoryNetwork(), store)));
-  const { matchEpoch: _e, ...noEpoch } = good;
   const { matchId: _m, ...noMatchId } = good.match;
   for (const bad of [
     { ...good, roomCode: 'XYZ789' },
@@ -243,8 +242,7 @@ test('the reader enforces record invariants', async () => {
     { ...good, match: { ...good.match, rngState: 2 ** 32 } },
     { ...good, match: { ...good.match, rngState: 1.5 } },
     { ...good, match: noMatchId },
-    noEpoch,
-    { ...good, matchCount: -1 },
+    { ...good, match: { ...good.match, matchId: 7 } },
   ]) {
     await store.set(KEY, JSON.stringify(bad));
     assert.equal(await restoreHostSession(base(createMemoryNetwork(), store)), null, JSON.stringify(bad).slice(0, 200));

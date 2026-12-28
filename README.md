@@ -91,7 +91,7 @@ Each connected guest seat in `LobbyInfo.seats` (the whole room) and `PlayerSnaps
 
 Before a guest joins, check the host's version through the room lookup: `fetchRoomInfo(cfg, code)` returns the host's `gameId`, which current hosts set to `ROOM_ID` (`'room'`). A pre-rooms host has another value and silently ignores new guests, so show an "update the app" message instead of connecting.
 
-A guest's `ended` event is terminal: `'closed'` (the host closed the room) or `'expired'` (the room no longer exists on the service while the guest was reconnecting). Other drops reconnect on their own; `seat()` and the `seat` event tell the app its (possibly new) seat after each reconnect.
+A guest's `ended` event is terminal: `'closed'` (the host closed the room) or `'expired'` (the room no longer exists on the service while the guest was reconnecting). Other drops reconnect on their own; `seat()` tells the app its seat after each reconnect, and the `seat` event fires when that id changes.
 
 #### Resuming after the host app restarts
 
