@@ -111,7 +111,10 @@ export function parseGuestMessage(raw: unknown): GuestMessage | null {
   if (!m) return null;
   switch (m.t) {
     case 'hello':
-      if (!isNum(m.protocol) || !validGames(m.games) || !isStr(m.name)) return null;
+      if (!isNum(m.protocol)) return null;
+      // Any other protocol is answered with version_mismatch; its fields are not interpreted.
+      if (m.protocol !== PROTOCOL_VERSION) return { t: 'hello', protocol: m.protocol, games: {}, name: '' };
+      if (!validGames(m.games) || !isStr(m.name)) return null;
       if (m.token !== undefined && !isStr(m.token)) return null;
       return m.token === undefined
         ? { t: 'hello', protocol: m.protocol, games: m.games, name: m.name }

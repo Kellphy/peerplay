@@ -47,7 +47,8 @@ test('invalid guest messages return null', () => {
   assert.equal(parseGuestMessage({ t: 'move', name: 'a', turnSeq: -1 }), null);
   assert.equal(parseGuestMessage({ t: 'move', name: 'a', turnSeq: 1.5 }), null);
   assert.equal(parseGuestMessage({ t: 'presence' }), null);
-  assert.equal(parseGuestMessage({ t: 'hello', protocol: 1 }), null);
+  assert.equal(parseGuestMessage({ t: 'hello', protocol: 2 }), null);
+  assert.equal(parseGuestMessage({ t: 'hello', protocol: '1' }), null);
   assert.equal(parseGuestMessage({ t: 'nope' }), null);
   assert.equal(parseGuestMessage('{not json'), null);
   assert.equal(parseGuestMessage(null), null);
@@ -125,4 +126,10 @@ test('host messages: seats and events elements are validated', () => {
 
 test('parseHostMessage accepts bye', () => {
   assert.deepEqual(parseHostMessage({ t: 'bye' }), { t: 'bye' });
+});
+test('a v1 hello parses far enough to be refused', () => {
+  const m = parseGuestMessage({ t: 'hello', protocol: 1, gameId: 'g', gameVersion: 1, name: 'A' });
+  assert.equal(m?.t, 'hello');
+  assert.equal(m?.t === 'hello' && m.protocol, 1);
+  assert.equal(parseGuestMessage({ t: 'hello', protocol: 2, gameId: 'g', gameVersion: 1, name: 'A' }), null);
 });

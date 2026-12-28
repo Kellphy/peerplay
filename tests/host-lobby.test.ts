@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemoryNetwork, createFakeClock, createMemoryStore, flush } from '../src/testing.ts';
 import { createHostSession, MAX_SEATS } from '../src/host.ts';
+import { createGuestSession } from '../src/guest.ts';
 import type { GameDefinition } from '../src/types.ts';
 import { PROTOCOL_VERSION } from '../src/protocol.ts';
 import { ticTacToe } from '../examples/tic-tac-toe.ts';
@@ -165,10 +166,16 @@ test('start uses connected seats only', async () => {
 });
 
 test('hello checks only protocol', async () => {
-  const { host, join } = room();
+  const { net, host, join } = room();
   host.chooseGame('dice');
   const old = await join('Old', { dice: 1 }, 1);
   assert.deepEqual(old.got[0], { t: 'refused', reason: 'version_mismatch' });
+  const v1 = await net.guest().connect('ABC234');
+  const v1got: any[] = [];
+  v1.onMessage((m) => v1got.push(m));
+  v1.send({ t: 'hello', protocol: 1, gameId: 'dice', gameVersion: 1, name: 'Old' });
+  await flush();
+  assert.deepEqual(v1got, [{ t: 'refused', reason: 'version_mismatch' }]);
   const none = await join('None', {});
   assert.equal(none.got[0].t, 'welcome');
   assert.equal(host.lobby().seats.length, 2);
@@ -469,4 +476,92 @@ test('a guest reconnecting during a match sends a fresh update to every player',
   assert.equal(bUpdate.snapshot.seats[1].transport, 'relay');
   assert.equal(bUpdate.snapshot.seats[1].connected, true);
   assert.equal(hostSnaps.at(-1)?.seats[1].transport, 'relay');
+});
+
+const ender = (id: string, timer: boolean): GameDefinition<{ done: boolean }> => ({
+  id, version: 1, minPlayers: 2, maxPlayers: 2, options: [],
+  setup: () => ({ done: false }),
+  moves: { end: () => ({ state: { done: true } }) },
+  view: (s) => s,
+  currentPlayers: () => ['p0'],
+  result: (s) => (s.done ? { winners: ['p0'], reason: 'end' } : null),
+  ...(timer ? { turnTimeoutMs: () => 1000, onTimeout: () => ({ state: { done: true } }) } : {}),
+});
+
+function resultRoom() {
+  const net = createMemoryNetwork();
+  const clock = createFakeClock();
+  const store = createMemoryStore();
+  const host = createHostSession({
+    games: [ender('a', false), ender('b', true)], roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store, clock, connectionMode: 'auto', seed: 1,
+  });
+  const guest = createGuestSession({
+    connector: net.guest(), roomCode: 'ABC234', name: 'G', games: { a: 1, b: 1 }, store: createMemoryStore(), clock,
+  });
+  const hostLobbies: string[] = [];
+  host.on('lobby', (l) => hostLobbies.push(l.status));
+  return { host, guest, clock, store, hostLobbies };
+}
+
+test('a finishing move broadcasts the lobby with status result', async () => {
+  const { host, guest, hostLobbies } = resultRoom();
+  await guest.connect();
+  host.chooseGame('a');
+  host.start();
+  await flush();
+  assert.equal(guest.lobby()!.status, 'running');
+  host.move('end');
+  await flush();
+  assert.equal(hostLobbies.at(-1), 'result');
+  assert.equal(guest.lobby()!.status, 'result');
+  guest.close();
+});
+
+test('a finishing timeout broadcasts the lobby with status result', async () => {
+  const { host, guest, clock, hostLobbies } = resultRoom();
+  await guest.connect();
+  host.chooseGame('b');
+  host.start();
+  await flush();
+  clock.advance(1000);
+  await flush();
+  assert.equal(host.matchState()!.result?.reason, 'end');
+  assert.equal(hostLobbies.at(-1), 'result');
+  assert.equal(guest.lobby()!.status, 'result');
+  guest.close();
+});
+
+test('choosing a game after a result clears the finished match', async () => {
+  const { host, guest, store } = resultRoom();
+  await guest.connect();
+  host.chooseGame('a');
+  host.start();
+  host.move('end');
+  await flush();
+  assert.deepEqual(host.chooseGame('b'), { ok: true });
+  await flush();
+  const l = host.lobby();
+  assert.deepEqual([l.gameId, l.status, l.matchPlayers], ['b', 'none', []]);
+  assert.equal(host.snapshot(), null);
+  assert.equal(host.matchState(), null);
+  assert.equal(guest.lobby()!.status, 'none');
+  await host.persistNow();
+  const saved = JSON.parse(store.dump()['peerplay:host:ABC234']!);
+  assert.equal(saved.gameId, 'b');
+  assert.equal(saved.match, null);
+  assert.equal(saved.started, false);
+  guest.close();
+});
+
+test('setOptions after a result clears the finished match', async () => {
+  const { host, guest } = resultRoom();
+  await guest.connect();
+  host.chooseGame('a');
+  host.start();
+  host.move('end');
+  assert.deepEqual(host.setOptions({}), { ok: true });
+  assert.equal(host.lobby().status, 'none');
+  assert.equal(host.matchState(), null);
+  guest.close();
 });

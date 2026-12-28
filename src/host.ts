@@ -208,10 +208,12 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     }
     // Game has no timeout move for this state: the timer stays off until the next change.
     if (!out) return;
+    const finished = match.result === null && out.match.result !== null;
     match = out.match;
     resetTimer();
     persist();
     broadcastUpdate(out.events);
+    if (finished) broadcastLobby();
   }
 
   function persist(): void {
@@ -258,6 +260,14 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     const g = registry.get(gameId);
     if (!g) return [];
     return seats.filter((s) => s.id !== HOST_ID && s.connected && s.games[gameId] !== g.version).map((s) => s.id);
+  }
+
+  /** Drops a finished match so the room shows only the current game (choosing or setting options after a result). */
+  function clearFinished(): void {
+    if (!match || !match.result) return;
+    match = null;
+    stopTimer();
+    timerRemaining = null;
   }
 
   function canStart(gameId?: string): { ok: true } | { ok: false; reason: StartRefusal } {
@@ -319,8 +329,8 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   }
 
   function handleHello(ch: Channel, m: Extract<ReturnType<typeof parseGuestMessage>, { t: 'hello' }>): void {
-    if (m.name.trim() === '') return refuse(ch, 'bad_hello');
     if (m.protocol !== PROTOCOL_VERSION) return refuse(ch, 'version_mismatch');
+    if (m.name.trim() === '') return refuse(ch, 'bad_hello');
     if (m.token !== undefined) {
       const owner = seats.find((s) => s.id !== HOST_ID && s.token === m.token);
       if (owner) {
@@ -415,10 +425,12 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       return { code: 'invalid_move' };
     }
     if ('rejected' in out) return out.rejected;
+    const finished = match.result === null && out.match.result !== null;
     match = out.match;
     resetTimer();
     persist();
     broadcastUpdate(out.events);
+    if (finished) broadcastLobby();
     return null;
   }
 
@@ -483,6 +495,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       if (!g) return { ok: false, reason: 'unknown_game' };
       const v = validateOptions(g.options, options ?? {}, seatIds());
       if (!v.ok) return { ok: false, reason: 'invalid_options', errors: v.errors };
+      clearFinished();
       current = g;
       optionValues = v.values;
       broadcastLobby();
@@ -495,6 +508,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       if (!current) return { ok: false, errors: ['no_game'] };
       const v = validateOptions(current.options, values, seatIds());
       if (!v.ok) return v;
+      clearFinished();
       optionValues = v.values;
       broadcastLobby();
       persist();
