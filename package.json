@@ -1,6 +1,6 @@
 {
   "name": "peerplay",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "A small TypeScript engine for phone-to-phone turn-based games.",
   "license": "MIT",
   "type": "module",

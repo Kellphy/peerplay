@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0 - 2026-12-28
+
+Rooms.
+
+**Breaking:** protocol 2 and host record v2. Apps must update host and guests together; older apps get `refused` `version_mismatch`, and saved v1 host records are ignored. `HostConfig.game`/`options`, `GuestConfig.game`, `rematch()` and the `match_started` refusal are removed.
+
+- A room is not bound to one game. `HostConfig.games` is a registry; the host picks the current game with `chooseGame(gameId, options?)`, checks it with `canStart(gameId?)` (same answer as `start`), sees guests without it through `lacking(gameId)`, and starts with `start()`.
+- `LobbyInfo` carries `gameId`, `gameVersion`, `options`, `status` (`none`, `running`, `result`) and `matchPlayers`.
+- Host-only `playAgain()` replaces rematch votes; it checks the game's own options and player range again.
+- `backToRoom()` returns from a result to the room, or ends a running match early (silent: guests see `status` go from `running` to `none`). It stops a running turn timer.
+- `chooseGame` and `setOptions` after a result clear the finished match.
+- Guests drop their snapshot when the room has no match.
+- Guests who join during a match get a waiting seat: they see the lobby, their moves get `not_seated`, and their seat is removed at once if they leave.
+- The room cap is 6 seats at all times; a game's `minPlayers..maxPlayers` is checked only at `start` / `playAgain`.
+- A full room evicts an offline seat that is not in the running match instead of refusing the join; a member of a running match is never evicted.
+- Games may define `onResign`: one player can drop out of a 3+ player match, recorded in `MatchState.left` and the snapshot's `left`. Left players cannot move or resign again.
+- The turn timer pauses only for offline match players not in `left`.
+- Protocol 2: `hello` carries the guest's `games` (`{ id: version }`).
+- Host record v2, keyed by room. Only running matches are saved. Restore keeps the room, drops waiting seats, and clears the current game when it is no longer in `games` or has another version.
+- Relay hosts register the fixed id `ROOM_ID` (`"room"`).
+
 ## 0.1.1 - 2026-12-17
 
 Better direct connections.
