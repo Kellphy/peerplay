@@ -551,7 +551,6 @@ test('choosing a game after a result clears the finished match', async () => {
   const saved = JSON.parse(store.dump()['peerplay:host:ABC234']!);
   assert.equal(saved.gameId, 'b');
   assert.equal(saved.match, null);
-  assert.equal(saved.started, false);
   guest.close();
 });
 

@@ -89,8 +89,16 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   }
   const allGames = (): GameVersions => Object.fromEntries(cfg.games.map((g) => [g.id, g.version]));
   const makeToken = cfg.makeToken ?? (() => crypto.randomUUID());
+  const restoredMatch = restored?.match ?? null;
+  const matchGame = restoredMatch ? registry.get(restoredMatch.gameId) : undefined;
+  let match: MatchState<any> | null =
+    restoredMatch && matchGame && matchGame.version === restoredMatch.gameVersion ? restoredMatch : null;
+  // With a restored match, saved seats outside it were waiting seats; they are not kept.
+  const keptSeats = restored
+    ? restored.seats.filter((s) => s.id === HOST_ID || !match || match.players.some((p) => p.id === s.id))
+    : [];
   const seats: Seat[] = restored
-    ? restored.seats.map((s) => ({
+    ? keptSeats.map((s) => ({
       id: s.id, name: s.name, token: s.token ?? makeToken(), channel: null, connected: s.id === HOST_ID,
       games: s.id === HOST_ID ? allGames() : {},
     }))
@@ -100,15 +108,13 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   /** Pre-hello channels in arrival order, with the cancel for their expiry timer. */
   const pending = new Map<Channel, () => void>();
   const offs: Array<() => void> = [];
-  const restoredGame = restored?.gameId != null ? registry.get(restored.gameId) : undefined;
   let current: GameDefinition<any> | null =
-    restoredGame && restoredGame.version === restored!.gameVersion ? restoredGame : null;
+    match ? matchGame! : (restored?.gameId != null ? registry.get(restored.gameId) ?? null : null);
   let optionValues: OptionValues = current ? restored!.options : {};
-  let match: MatchState<any> | null = current && restored?.started ? restored.match : null;
   let closed = false;
   const hostSecret = cfg.hostSecret ?? restored?.hostSecret;
 
-  let timerRemaining: number | null = restored ? restored.timerRemainingMs : null;
+  let timerRemaining: number | null = match ? restored!.timerRemainingMs : null;
   let timerDeadline: number | null = null;
   let timerCancel: (() => void) | null = null;
   let saveCancel: (() => void) | null = null;
@@ -227,13 +233,11 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     let json: string;
     try {
       const data: StoredHost = {
-        v: 1,
-        gameId: current ? current.id : null,
-        gameVersion: current ? current.version : null,
+        v: 2,
         roomCode: cfg.roomCode,
         connectionMode: cfg.connectionMode,
+        gameId: current ? current.id : null,
         options: match ? match.options : optionValues,
-        started: match !== null,
         seats: seats.map((s) => ({ id: s.id, name: s.name, token: s.token })),
         match: match as MatchState<unknown> | null,
         timerRemainingMs: match ? timerNow() : null,
