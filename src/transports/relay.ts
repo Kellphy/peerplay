@@ -1,6 +1,6 @@
 import type { ConnectionMode } from '../protocol.ts';
 import { createReconnectScheduler } from '../reconnect.ts';
-import { isGameId } from '../relay-protocol.ts';
+import { isGameId, ROOM_ID } from '../relay-protocol.ts';
 import type { ClientToServer, RoomInfo, ServerToGuest, ServerToHost } from '../relay-protocol.ts';
 import { systemClock } from '../transport.ts';
 import type { Channel, GuestConnector, HostTransport, NetConfig } from '../transport.ts';
@@ -14,8 +14,6 @@ export interface RelayHostOptions {
   clock?: Clock;
   /** The room's host secret from an earlier session; without it the server issues a new one. */
   secret?: string;
-  /** The game this room plays, sent on every (re)join: lowercase letters, digits and dashes, 1-32 chars; other values are ignored by the service. */
-  gameId?: string;
   onStatus?: (s: RelayHostStatus) => void;
   /** Called when the transport gives up (e.g. `room_taken` after the grace period ended). */
   onError?: (err: unknown) => void;
@@ -176,7 +174,7 @@ export function createRelayHost(
       sock.onopen = () => sendFrame(sock, {
         t: 'join', room: roomCode, role: 'host', mode,
         ...(secret === undefined ? {} : { secret }),
-        ...(opts.gameId === undefined ? {} : { gameId: opts.gameId }),
+        gameId: ROOM_ID,
       });
       sock.onmessage = (e) => {
         if (ended) return;

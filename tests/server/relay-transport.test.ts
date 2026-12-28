@@ -7,6 +7,7 @@ import { createServer } from 'node:net';
 import { createServer as httpServer } from 'node:http';
 import { createFakeClock } from '../../src/testing.ts';
 import type { Channel } from '../../src/transport.ts';
+import { ROOM_ID } from '../../src/index.ts';
 
 const apps: ReturnType<typeof createApp>[] = [];
 after(async () => { for (const a of apps) await a.close(); });
@@ -44,7 +45,7 @@ test('host and guest exchange messages through the relay', async () => {
   const atGuest = nextMsg(g);
   h.send({ back: 2 });
   assert.deepEqual(await atGuest, { back: 2 });
-  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true });
+  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true, gameId: 'room' });
   const closed = new Promise<void>((res) => g.onClose(res));
   host.close();
   await closed;
@@ -83,7 +84,7 @@ test('host transport reconnects after its socket drops; guests are dropped and c
   await hClosed;
   await until(() => statuses.includes('online'), 'online');
   assert.deepEqual(statuses, ['reconnecting', 'online']);
-  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true });
+  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true, gameId: 'room' });
   const second = new Promise<Channel>((res) => host.onChannel(res));
   const g2 = await createRelayConnector(cfg).connect('ABCD23');
   const h2 = await second;
@@ -144,20 +145,24 @@ test('fetchRoomInfo rejects failed on a malformed room body', async () => {
   }
 });
 
-test('fetchRoomInfo returns gameId', async () => {
-  const { cfg } = await start();
-  const host = await createRelayHost(cfg, 'ABCD23', 'auto', { gameId: 'duma' });
-  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true, gameId: 'duma' });
+test('host join frame carries gameId room', async () => {
+  const { app, cfg } = await start();
+  const frames: unknown[] = [];
+  app.relay.wss.on('connection', (ws) => ws.on('message', (raw) => frames.push(JSON.parse(String(raw)))));
+  const host = await createRelayHost(cfg, 'ABCD23', 'auto');
+  assert.deepEqual(frames, [{ t: 'join', room: 'ABCD23', role: 'host', mode: 'auto', gameId: ROOM_ID }]);
+  assert.equal(ROOM_ID, 'room');
   host.close();
 });
 
-test('host re-join after a drop keeps sending its gameId', async () => {
+test('fetchRoomInfo returns gameId room, also after a host re-join', async () => {
   const { app, cfg } = await start();
   const statuses: string[] = [];
-  const host = await createRelayHost(cfg, 'ABCD23', 'auto', { gameId: 'duma', onStatus: (s) => statuses.push(s) });
+  const host = await createRelayHost(cfg, 'ABCD23', 'auto', { onStatus: (s) => statuses.push(s) });
+  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true, gameId: 'room' });
   dropAll(app);
   await until(() => statuses.includes('online'), 'online');
-  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true, gameId: 'duma' });
+  assert.deepEqual(await fetchRoomInfo(cfg, 'ABCD23'), { mode: 'auto', hostOnline: true, gameId: 'room' });
   host.close();
 });
 

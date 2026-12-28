@@ -1,5 +1,8 @@
 import type { ConnectionMode } from './protocol.ts';
 
+/** The id every host registers with the relay: a room is not bound to one game. */
+export const ROOM_ID = 'room';
+
 export type JoinFrame =
   | { t: 'join'; room: string; role: 'host'; mode: ConnectionMode; secret?: string; gameId?: string }
   | { t: 'join'; room: string; role: 'guest'; clientId: string };

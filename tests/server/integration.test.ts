@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import type { WebSocket as WsSocket } from 'ws';
 import { createApp } from '../../server/src/app.ts';
-import { createRelayHost, createRelayConnector } from '../../src/transports/relay.ts';
+import { createRelayHost, createRelayConnector, fetchRoomInfo } from '../../src/transports/relay.ts';
+import { ROOM_ID } from '../../src/index.ts';
 import { createHostSession } from '../../src/host.ts';
 import type { HostSession } from '../../src/host.ts';
 import { createGuestSession } from '../../src/guest.ts';
@@ -131,4 +132,52 @@ test('killed host app restores the match on the same code and the guest gets its
   assert.equal(guest.snapshot()!.you, 'p1');
   guest.move('place', { cell: 0 });
   await until(() => host2.snapshot()?.turnSeq === 2, 'guest move on restored host');
+});
+
+test('room info reports gameId room', async () => {
+  const { cfg } = await start();
+  const relay = await createRelayHost(cfg, CODE, 'auto');
+  cleanups.push(() => relay.close());
+  assert.deepEqual(await fetchRoomInfo(cfg, CODE), { mode: 'auto', hostOnline: true, gameId: ROOM_ID });
+});
+
+test('host and 2 guests over the relay: choose, start, back to room, choose another game, start', async () => {
+  const { cfg } = await start();
+  const first = { ...ticTacToe, maxPlayers: 3 };
+  const other = { ...first, id: 'tic-tac-toe-b' };
+  const games = { [first.id]: first.version, [other.id]: other.version };
+  const relay = await createRelayHost(cfg, CODE, 'auto');
+  const host = createHostSession({
+    games: [first, other], roomCode: CODE, hostName: 'Host', transport: relay, store: createMemoryStore(),
+    clock: systemClock, connectionMode: 'auto', seed: 1, hostSecret: relay.secret,
+  });
+  cleanups.push(() => host.close());
+  const mk = (name: string) => {
+    const g = createGuestSession({
+      connector: createRelayConnector(cfg), roomCode: CODE, name, games,
+      store: createMemoryStore(), clock: systemClock, retryDelaysMs: [50, 100],
+    });
+    cleanups.push(() => g.close());
+    return g;
+  };
+  const g1 = mk('Ana');
+  const g2 = mk('Bo');
+  assert.deepEqual(await g1.connect(), { ok: true, seat: 'p1' });
+  assert.deepEqual(await g2.connect(), { ok: true, seat: 'p2' });
+
+  assert.deepEqual(host.chooseGame(ticTacToe.id), { ok: true });
+  await until(() => g1.lobby()?.gameId === ticTacToe.id && g2.lobby()?.gameId === ticTacToe.id, 'first choice');
+  assert.deepEqual(host.start(), { ok: true });
+  await until(() => g1.lobby()?.status === 'running' && g2.lobby()?.status === 'running', 'first start');
+  assert.equal(host.move('place', { cell: 4 }), null);
+  await until(() => g1.snapshot()?.turnSeq === 1 && g2.snapshot()?.turnSeq === 1, 'move seen');
+
+  assert.deepEqual(host.backToRoom(), { ok: true });
+  await until(() => g1.lobby()?.status === 'none' && g2.lobby()?.status === 'none', 'back to room');
+
+  assert.deepEqual(host.chooseGame(other.id), { ok: true });
+  await until(() => g1.lobby()?.gameId === other.id && g2.lobby()?.gameId === other.id, 'second choice');
+  assert.deepEqual(host.start(), { ok: true });
+  await until(() => g1.lobby()?.status === 'running' && g2.lobby()?.status === 'running', 'second start');
+  assert.equal(host.matchState()!.gameId, other.id);
 });
