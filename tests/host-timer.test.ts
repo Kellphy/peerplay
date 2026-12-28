@@ -74,3 +74,31 @@ test('no timer when the option is off', async () => {
   assert.equal(host.snapshot()!.turnSeq, 0);
   assert.equal(host.snapshot()!.timer.remainingMs, null);
 });
+
+test('backToRoom clears a running timer', async () => {
+  const { clock, host, guest } = await setup();
+  const errors: unknown[] = [];
+  const updates: unknown[] = [];
+  host.on('update', (s) => updates.push(s));
+  const before = guest.got.length;
+  assert.deepEqual(host.backToRoom(), { ok: true });
+  await flush();
+  clock.advance(60_000);
+  await flush();
+  assert.equal(updates.length, 0);
+  assert.equal(guest.got.slice(before).some((m) => m.t === 'update'), false);
+  assert.equal(host.matchState(), null);
+  assert.deepEqual(errors, []);
+});
+
+test('a waiting seat disconnecting does not pause the timer', async () => {
+  const { clock, host, net, join } = await setup();
+  clock.advance(4000);
+  const late = await join();
+  assert.equal(late.got[0].seat, 'p2');
+  net.drop(late.ch.peerId);
+  await flush();
+  assert.equal(host.snapshot()!.timer.paused, false);
+  clock.advance(6000);
+  assert.equal(host.snapshot()!.turnSeq, 1);
+});

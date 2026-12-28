@@ -44,6 +44,10 @@ export interface HostSession {
   /** Connected guests whose hello lacks `gameId` at the host's version. */
   lacking(gameId: string): PlayerId[];
   start(): { ok: true } | { ok: false; reason: StartRefusal };
+  /** After a result: a fresh match of the same game and options with everyone connected. */
+  playAgain(): { ok: true } | { ok: false; reason: StartRefusal | 'no_result' };
+  /** From a result: back to the room. While running: ends the game early (no result is sent). */
+  backToRoom(): { ok: true } | { ok: false; reason: 'closed' | 'no_match' };
   move(name: string, args?: unknown): Rejection | null;
   presence(data: unknown): void;
   persistNow(): Promise<void>;
@@ -119,6 +123,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   /** The definition a match was created with (looked up by the match's own game id). */
   const gameFor = (m: MatchState<any>): GameDefinition<any> => registry.get(m.gameId)!;
   const running = () => match !== null && match.result === null;
+  const inMatch = (id: PlayerId) => match !== null && match.players.some((p) => p.id === id);
   const seatInfos = (): SeatInfo[] => seats.map((s) => {
     const info: SeatInfo = { id: s.id, name: s.name, connected: s.connected };
     const kind = s.connected ? s.channel?.kind : undefined;
@@ -147,7 +152,8 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     };
   }
 
-  const anyGuestDown = () => seats.some((s) => s.id !== HOST_ID && !s.connected);
+  /** Only match players pause the timer; waiting seats never do. */
+  const anyGuestDown = () => seats.some((s) => s.id !== HOST_ID && !s.connected && inMatch(s.id));
   const timerRunning = () => timerDeadline !== null;
   const timerNow = (): number | null =>
     timerDeadline !== null ? Math.max(0, timerDeadline - cfg.clock.now()) : timerRemaining;
@@ -254,7 +260,6 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     };
   }
 
-  const inMatch = (id: PlayerId) => match !== null && match.players.some((p) => p.id === id);
 
   function lacking(gameId: string): PlayerId[] {
     const g = registry.get(gameId);
@@ -265,9 +270,21 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
   /** Drops a finished match so the room shows only the current game (choosing or setting options after a result). */
   function clearFinished(): void {
     if (!match || !match.result) return;
-    match = null;
+    clearMatch();
+  }
+
+  /** Ends the match (if any) and drops offline guests, whose seats only existed for that match. */
+  function clearMatch(): void {
     stopTimer();
     timerRemaining = null;
+    match = null;
+    for (let i = seats.length - 1; i >= 0; i--) {
+      const s = seats[i]!;
+      if (s.id === HOST_ID || s.connected) continue;
+      s.watchCancel?.();
+      s.watchCancel = undefined;
+      seats.splice(i, 1);
+    }
   }
 
   function canStart(gameId?: string): { ok: true } | { ok: false; reason: StartRefusal } {
@@ -283,6 +300,22 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     if (lacking(id).length > 0) return { ok: false, reason: 'missing_game' };
     const values = g === current ? optionValues : {};
     if (!validateOptions(g.options, values, players).ok) return { ok: false, reason: 'invalid_options' };
+    return { ok: true };
+  }
+
+  function startWith(g: GameDefinition<any>, values: OptionValues): { ok: true } | { ok: false; reason: StartRefusal } {
+    const players = seats.filter((s) => s.connected);
+    const v = validateOptions(g.options, values, players.map((s) => s.id));
+    if (!v.ok) return { ok: false, reason: 'invalid_options' };
+    match = createMatch(g, {
+      seed: cfg.seed ?? randomSeed(),
+      players: players.map((s) => ({ id: s.id, name: s.name })),
+      options: v.values,
+    });
+    resetTimer();
+    persist();
+    broadcastLobby();
+    broadcastUpdate([]);
     return { ok: true };
   }
 
@@ -444,7 +477,7 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
       seat.watchCancel = undefined;
     }
     if (closed) return;
-    if (!match) {
+    if (!inMatch(seat.id)) {
       seats.splice(seats.indexOf(seat), 1);
       broadcastLobby();
       persist();
@@ -519,19 +552,23 @@ export function createHostSession(cfg: HostConfig, restored?: StoredHost): HostS
     start() {
       const check = canStart();
       if (!check.ok) return check;
-      const g = current!;
-      const players = seats.filter((s) => s.connected);
-      const v = validateOptions(g.options, optionValues, players.map((s) => s.id));
-      if (!v.ok) return { ok: false, reason: 'invalid_options' };
-      match = createMatch(g, {
-        seed: cfg.seed ?? randomSeed(),
-        players: players.map((s) => ({ id: s.id, name: s.name })),
-        options: v.values,
-      });
-      resetTimer();
+      return startWith(current!, optionValues);
+    },
+    playAgain() {
+      if (closed) return { ok: false, reason: 'closed' };
+      if (!match?.result) return { ok: false, reason: 'no_result' };
+      const g = gameFor(match);
+      const values = match.options;
+      const check = canStart(g.id);
+      if (!check.ok) return check;
+      return startWith(g, values);
+    },
+    backToRoom() {
+      if (closed) return { ok: false, reason: 'closed' };
+      if (!match) return { ok: false, reason: 'no_match' };
+      clearMatch();
       persist();
       broadcastLobby();
-      broadcastUpdate([]);
       return { ok: true };
     },
     move(name, args) {

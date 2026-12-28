@@ -1,0 +1,202 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createMemoryNetwork, createFakeClock, createMemoryStore, flush } from '../src/testing.ts';
+import { createHostSession } from '../src/host.ts';
+import { hostStorageKey } from '../src/persist.ts';
+import type { GameDefinition } from '../src/types.ts';
+import { PROTOCOL_VERSION } from '../src/protocol.ts';
+import type { Channel } from '../src/transport.ts';
+
+// One `bump` by p0 finishes the match.
+const simple = (id: string, minPlayers: number, maxPlayers: number): GameDefinition<{ n: number }> => ({
+  id, version: 1, minPlayers, maxPlayers,
+  options: [{ kind: 'number', key: 'rounds', label: 'Rounds', default: 3, min: 1, max: 9, step: 1 }],
+  setup: () => ({ n: 0 }),
+  moves: { bump: (s) => ({ state: { n: s.n + 1 } }) },
+  view: (s) => s,
+  currentPlayers: () => ['p0'],
+  result: (s) => (s.n >= 1 ? { winners: ['p0'], reason: 'bump' } : null),
+});
+
+function room() {
+  const net = createMemoryNetwork();
+  const store = createMemoryStore();
+  const clock = createFakeClock();
+  const games = [simple('dice', 2, 2), simple('fish', 2, 6)];
+  const host = createHostSession({
+    games, roomCode: 'ABC234', hostName: 'Host', transport: net.host('ABC234'),
+    store, clock, connectionMode: 'auto', seed: 1,
+  });
+  async function join(name: string, gs: Record<string, number> = { dice: 1, fish: 1 }) {
+    const ch: Channel = await net.guest().connect('ABC234');
+    const got: any[] = [];
+    ch.onMessage((m) => got.push(m));
+    ch.send({ t: 'hello', protocol: PROTOCOL_VERSION, games: gs, name });
+    await flush();
+    return { ch, got };
+  }
+  const lobbies: any[] = [];
+  host.on('lobby', (l) => lobbies.push(l));
+  return { net, store, clock, host, join, lobbies };
+}
+
+async function running() {
+  const r = room();
+  r.host.chooseGame('fish', { rounds: 5 });
+  const ana = await r.join('Ana');
+  assert.deepEqual(r.host.start(), { ok: true });
+  await flush();
+  return { ...r, ana };
+}
+
+test('late join during a match waits', async () => {
+  const { host, join } = await running();
+  const bo = await join('Bo');
+  assert.equal(bo.got[0].t, 'welcome');
+  assert.equal(bo.got[0].seat, 'p2');
+  assert.equal(bo.got[0].lobby.status, 'running');
+  assert.deepEqual(bo.got[0].lobby.matchPlayers, ['p0', 'p1']);
+  bo.ch.send({ t: 'move', name: 'bump', turnSeq: 0 });
+  await flush();
+  assert.deepEqual(bo.got.at(-1), { t: 'rejected', code: 'not_seated' });
+  host.move('bump');
+  await flush();
+  assert.equal(bo.got.some((m) => m.t === 'update'), false);
+});
+
+test('waiting seat move is not_seated', async () => {
+  const { join } = await running();
+  const bo = await join('Bo');
+  bo.ch.send({ t: 'move', name: 'bump', turnSeq: 0 });
+  await flush();
+  assert.deepEqual(bo.got.at(-1), { t: 'rejected', code: 'not_seated' });
+});
+
+test('waiting seat leaving during a match is removed', async () => {
+  const { host, join, net, ana } = await running();
+  const bo = await join('Bo');
+  const before = ana.got.filter((m) => m.t === 'update').length;
+  net.drop(bo.ch.peerId);
+  await flush();
+  assert.deepEqual(host.lobby().seats.map((s) => s.id), ['p0', 'p1']);
+  assert.equal(host.lobby().status, 'running');
+  assert.equal(ana.got.filter((m) => m.t === 'update').length, before);
+});
+
+test('playAgain', async () => {
+  const { host, join } = await running();
+  assert.deepEqual(host.playAgain(), { ok: false, reason: 'no_result' });
+  const bo = await join('Bo');
+  host.move('bump');
+  await flush();
+  assert.equal(host.lobby().status, 'result');
+  assert.deepEqual(host.playAgain(), { ok: true });
+  await flush();
+  const m = host.matchState()!;
+  assert.equal(m.turnSeq, 0);
+  assert.equal(m.gameId, 'fish');
+  assert.equal((m.options as any).rounds, 5);
+  assert.deepEqual(m.players.map((p) => p.id), ['p0', 'p1', 'p2']);
+  assert.equal(bo.got.some((x) => x.t === 'update'), true);
+});
+
+test('playAgain refusals from the latecomer', async () => {
+  const r = room();
+  r.host.chooseGame('dice');
+  await r.join('Ana');
+  r.host.start();
+  await r.join('Bo');
+  r.host.move('bump');
+  await flush();
+  assert.deepEqual(r.host.playAgain(), { ok: false, reason: 'too_many_players' });
+
+  const s = room();
+  s.host.chooseGame('fish');
+  await s.join('Ana');
+  s.host.start();
+  await s.join('Bo', { dice: 1 });
+  s.host.move('bump');
+  await flush();
+  assert.deepEqual(s.host.playAgain(), { ok: false, reason: 'missing_game' });
+});
+
+test('backToRoom after result', async () => {
+  const { host, join, net, store, lobbies, ana } = await running();
+  const bo = await join('Bo');
+  host.move('bump');
+  await flush();
+  net.drop(ana.ch.peerId);
+  await flush();
+  const n = lobbies.length;
+  assert.deepEqual(host.backToRoom(), { ok: true });
+  await flush();
+  assert.equal(lobbies.length, n + 1);
+  const l = host.lobby();
+  assert.equal(l.status, 'none');
+  assert.deepEqual(l.matchPlayers, []);
+  assert.equal(l.gameId, 'fish');
+  assert.deepEqual(l.seats.map((s) => s.id), ['p0', 'p2']);
+  assert.equal(bo.got.at(-1).t, 'lobby');
+  const rec = JSON.parse((await store.get(hostStorageKey('ABC234')))!);
+  assert.equal(rec.match, null);
+});
+
+test('backToRoom drops offline seats', async () => {
+  const { host, net, ana } = await running();
+  host.move('bump');
+  await flush();
+  net.drop(ana.ch.peerId);
+  await flush();
+  assert.deepEqual(host.lobby().seats.map((s) => [s.id, s.connected]), [['p0', true], ['p1', false]]);
+  assert.deepEqual(host.backToRoom(), { ok: true });
+  assert.deepEqual(host.lobby().seats.map((s) => s.id), ['p0']);
+});
+
+test('clearing a finished match by chooseGame drops offline seats too', async () => {
+  const { host, net, ana } = await running();
+  host.move('bump');
+  await flush();
+  net.drop(ana.ch.peerId);
+  await flush();
+  assert.deepEqual(host.chooseGame('dice'), { ok: true });
+  assert.deepEqual(host.lobby().seats.map((s) => s.id), ['p0']);
+});
+
+test('backToRoom while running is End game', async () => {
+  const { host, ana, store } = await running();
+  const before = ana.got.filter((m) => m.t === 'update').length;
+  assert.deepEqual(host.backToRoom(), { ok: true });
+  await flush();
+  assert.equal(host.matchState(), null);
+  assert.equal(ana.got.filter((m) => m.t === 'update').length, before);
+  assert.equal(ana.got.at(-1).t, 'lobby');
+  assert.equal(ana.got.at(-1).lobby.status, 'none');
+  assert.deepEqual(ana.got.at(-1).lobby.matchPlayers, []);
+  const rec = JSON.parse((await store.get(hostStorageKey('ABC234')))!);
+  assert.equal(rec.match, null);
+});
+
+test('backToRoom with no match', async () => {
+  const { host } = room();
+  assert.deepEqual(host.backToRoom(), { ok: false, reason: 'no_match' });
+});
+
+test('two games in a row in one room', async () => {
+  const { host, join } = room();
+  host.chooseGame('dice');
+  await join('Ana');
+  assert.deepEqual(host.start(), { ok: true });
+  assert.deepEqual(host.backToRoom(), { ok: true });
+  assert.deepEqual(host.chooseGame('fish'), { ok: true });
+  assert.deepEqual(host.start(), { ok: true });
+  assert.equal(host.matchState()!.gameId, 'fish');
+});
+
+test('presence works without a match', async () => {
+  const { host, join } = room();
+  const ana = await join('Ana');
+  assert.equal(host.lobby().status, 'none');
+  host.presence({ hi: 1 });
+  await flush();
+  assert.deepEqual(ana.got.at(-1), { t: 'presence', from: 'p0', data: { hi: 1 } });
+});
